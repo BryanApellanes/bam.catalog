@@ -1,0 +1,28 @@
+{
+  // A slice of threeheadz-tracker#94's domain map, used to check that a realistic catalog passes.
+  "applications": [
+    { "handle": "identity", "name": "Identity", "description": "People and their accounts" },
+    { "handle": "logger", "name": "Logger" },
+    { "handle": "agent", "name": "Agent" },
+    { "handle": "site-host", "name": "Site host" }
+  ],
+  "products": [
+    { "handle": "whoiam", "name": "WhoIAm", "applications": [ "identity" ] },
+    { "handle": "lumberjack", "name": "Lumberjack", "applications": [ "logger" ] },
+    { "handle": "bambot", "name": "bambot", "applications": [ "agent" ] }
+  ],
+  "skus": [
+    { "handle": "lumberjack-1gb-workstation", "name": "1GB per workstation", "product": "lumberjack", "quantity": 1, "unit": "GB per workstation", "interval": "month" },
+    { "handle": "whoiam-seat", "name": "WhoIAm seat", "product": "whoiam", "quantity": 1, "unit": "person", "interval": "month" }
+  ],
+  "bundles": [
+    { "handle": "essential", "name": "Essential", "skus": [ "whoiam-seat", "lumberjack-1gb-workstation" ] }
+  ],
+  "domains": [
+    { "name": "threeheadz.com", "roles": [ "organization", "product" ], "mainRole": "organization", "status": "live", "pages": [ "retail", "construction", "legal", "energy", "manufacturing", "healthcare" ] },
+    { "name": "whoiam.is", "roles": [ "application", "product" ], "mainRole": "product", "status": "live", "product": "whoiam", "application": "identity" },
+    { "name": "lumberjack.live", "roles": [ "product" ], "mainRole": "product", "status": "live", "product": "lumberjack" },
+    { "name": "keymoji.org", "roles": [ "feature" ], "mainRole": "feature", "status": "parked" },
+    { "name": "geminisunshine.com", "roles": [ "unused" ], "mainRole": "unused", "status": "reserved" },
+  ]
+}
