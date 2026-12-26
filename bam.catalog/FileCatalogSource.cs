@@ -60,7 +60,7 @@ public sealed class FileCatalogSource : ICatalogSource
         {
             text = File.ReadAllText(_path);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException)
         {
             throw new CatalogException(new[] { $"{name} can't be read: {e.Message}" });
         }
