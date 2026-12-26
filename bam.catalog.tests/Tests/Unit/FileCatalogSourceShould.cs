@@ -89,24 +89,13 @@ public class FileCatalogSourceShould : UnitTestMenuContainer
 
     private static string Problem(string path) => Exception(path)?.Problems.FirstOrDefault() ?? "(loaded)";
 
-    // Makes the file unreadable the way each OS allows: Windows enforces a share lock, Linux and macOS a mode with
-    // no read permission (CI runs as a non-root user, so the mode holds).
+    // Holds the file with no sharing, so the source's read fails the way a locked file does. Windows enforces the share
+    // mode, and .NET on Linux and macOS enforces it between .NET handles with an exclusive lock. Unlike a file mode
+    // with no read permission, that holds for root too, which the bamtk test container runs as (bam.catalog#3).
     private static string LockedProblem(string path)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            using FileStream held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            return Problem(path);
-        }
-        File.SetUnixFileMode(path, UnixFileMode.None);
-        try
-        {
-            return Problem(path);
-        }
-        finally
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+        using FileStream held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        return Problem(path);
     }
 
     private static CatalogException? Exception(string path)
