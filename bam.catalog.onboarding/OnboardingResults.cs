@@ -1,0 +1,22 @@
+namespace Bam.Catalog.Onboarding;
+
+/// <summary>What one step would change.</summary>
+/// <param name="Step">The step's name.</param>
+/// <param name="AlreadyApplied">True when the ledger has the step as applied, so apply would skip it.</param>
+/// <param name="Changes">What it would change; empty when already applied.</param>
+public sealed record PlannedStep(string Step, bool AlreadyApplied, IReadOnlyList<string> Changes);
+
+/// <summary>Everything a run would change, in order. Making a plan changes nothing.</summary>
+/// <param name="Steps">Each step's changes.</param>
+public sealed record OnboardingPlan(IReadOnlyList<PlannedStep> Steps);
+
+/// <summary>What an apply or undo did.</summary>
+/// <param name="Done">The steps applied (or undone) this time.</param>
+/// <param name="Skipped">The steps already applied (or undone, or never applied) and so left alone.</param>
+/// <param name="FailedStep">The step that failed, where the next run resumes; null when the run finished.</param>
+/// <param name="Failure">Why it failed.</param>
+public sealed record OnboardingResult(IReadOnlyList<string> Done, IReadOnlyList<string> Skipped, string? FailedStep, string? Failure)
+{
+    /// <summary>True when every step finished.</summary>
+    public bool Finished => FailedStep is null;
+}

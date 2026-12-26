@@ -1,0 +1,52 @@
+using Bam.Data.Repositories;
+
+namespace Bam.Catalog.Onboarding;
+
+/// <summary>Keeps the onboarding ledger in a Bam.Data repository: one row per order and step.</summary>
+public sealed class RepositoryOnboardingLedger : IOnboardingLedger
+{
+    private readonly IRepository _repository;
+
+    /// <summary>Keeps the ledger in the given repository.</summary>
+    /// <param name="repository">The repository.</param>
+    public RepositoryOnboardingLedger(IRepository repository)
+    {
+        _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+    }
+
+    /// <inheritdoc />
+    public void Record(OnboardingStepRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        string created = string.Join("\n", record.Created);
+        OnboardingStepData? existing = Rows(record.OrderKey).FirstOrDefault(row => row.Step == record.Step);
+        if (existing is null)
+        {
+            _repository.Create(new OnboardingStepData { OrderKey = record.OrderKey, Step = record.Step, Status = record.Status.ToString(), Created = created, Failure = record.Failure });
+            return;
+        }
+        existing.Status = record.Status.ToString();
+        existing.Created = created;
+        existing.Failure = record.Failure;
+        _repository.Update(existing);
+    }
+
+    /// <inheritdoc />
+    public OnboardingStepRecord? Find(string orderKey, string step) =>
+        Find(orderKey).FirstOrDefault(record => record.Step == step);
+
+    /// <inheritdoc />
+    public IReadOnlyList<OnboardingStepRecord> Find(string orderKey) =>
+        Rows(orderKey).Select(ToRecord).ToList();
+
+    private IEnumerable<OnboardingStepData> Rows(string orderKey) =>
+        _repository.Query<OnboardingStepData>((Func<OnboardingStepData, bool>)(row => row.OrderKey == orderKey));
+
+    private static OnboardingStepRecord ToRecord(OnboardingStepData row) =>
+        new OnboardingStepRecord(
+            row.OrderKey,
+            row.Step,
+            Enum.TryParse(row.Status, out OnboardingStepStatus status) ? status : OnboardingStepStatus.Started,
+            string.IsNullOrEmpty(row.Created) ? Array.Empty<string>() : row.Created.Split('\n'),
+            row.Failure);
+}
