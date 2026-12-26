@@ -47,10 +47,11 @@ public class FileCatalogSourceShould : UnitTestMenuContainer
                 string nullRole = Problem(Write(folder, "nullrole.json", "{ \"domains\": [ { \"name\": \"example.org\", \"roles\": [ \"unused\", null ], \"mainRole\": \"unused\", \"status\": \"reserved\" } ] }"));
                 string nullPages = Problem(Write(folder, "nullpages.json", "{ \"domains\": [ { \"name\": \"example.org\", \"roles\": [ \"unused\" ], \"mainRole\": \"unused\", \"status\": \"reserved\", \"pages\": null } ] }"));
                 string locked = LockedProblem(Write(folder, "locked.json", "{}"));
+                string denied = DeniedProblem(Write(folder, "denied.json", "{}"));
                 CatalogException? broken = Exception(Write(folder, "broken.json", "{ \"products\": [ { \"handle\": \"lumberjack\", \"name\": \"Lumberjack\", \"applications\": [ \"logger\" ] } ] }"));
                 return new RefusalOutcome(missing, badJson, unknownField, empty, big, broken?.Findings.Count ?? 0, broken?.Findings.FirstOrDefault()?.Kind, broken?.Message ?? string.Empty)
                 {
-                    Repeated = repeated, RepeatedCase = repeatedCase, NullList = nullList, NullEntry = nullEntry, NullRole = nullRole, NullPages = nullPages, Locked = locked,
+                    Repeated = repeated, RepeatedCase = repeatedCase, NullList = nullList, NullEntry = nullEntry, NullRole = nullRole, NullPages = nullPages, Locked = locked, Denied = denied,
                 };
             }
             finally
@@ -75,6 +76,7 @@ public class FileCatalogSourceShould : UnitTestMenuContainer
             because.ItsTrue($"a null role is refused ({outcome.NullRole})", outcome.NullRole == "domain example.org: Its roles list holds a null.");
             because.ItsTrue($"a null pages list is refused ({outcome.NullPages})", outcome.NullPages == "domain example.org: Its pages list is null; leave it out or use [].");
             because.ItsTrue($"a file that can't be opened is a CatalogException, not a raw IO error ({outcome.Locked})", outcome.Locked.StartsWith("locked.json can't be read: ", StringComparison.Ordinal));
+            because.ItsTrue($"so is a file this user may not read, where the OS can say so: not Windows, not root ({outcome.Denied})", outcome.Denied == NotApplicable || outcome.Denied.StartsWith("denied.json can't be read: ", StringComparison.Ordinal));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -96,6 +98,27 @@ public class FileCatalogSourceShould : UnitTestMenuContainer
     {
         using FileStream held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         return Problem(path);
+    }
+
+    private const string NotApplicable = "(not applicable here)";
+
+    // A file with no read permission: the UnauthorizedAccessException path. Windows has no such mode through this API,
+    // and root reads the file anyway, so there the case doesn't apply and the share lock above stands in for it.
+    private static string DeniedProblem(string path)
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return NotApplicable;
+        }
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        try
+        {
+            return Problem(path);
+        }
+        finally
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
     }
 
     private static CatalogException? Exception(string path)
@@ -128,5 +151,7 @@ public class FileCatalogSourceShould : UnitTestMenuContainer
         public string NullPages { get; init; } = string.Empty;
 
         public string Locked { get; init; } = string.Empty;
+
+        public string Denied { get; init; } = string.Empty;
     }
 }
