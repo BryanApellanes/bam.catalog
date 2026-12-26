@@ -5,7 +5,7 @@ namespace Bam.Catalog.Onboarding.Tests.Unit;
 [UnitTestMenu("OnboardingRun Should", Selector = "onboardrun")]
 public class OnboardingRunShould : UnitTestMenuContainer
 {
-    private static readonly OnboardingOrder Contoso = new OnboardingOrder { OrganizationHandle = "contoso", Name = "Contoso", Applications = new[] { "identity" } };
+    private static readonly OnboardingOrder Contoso = new OnboardingOrder { Listing = OnboardingListing.Listed, OrganizationHandle = "contoso", Name = "Contoso", Applications = new[] { "identity" } };
 
     [UnitTest]
     public void PlanWithoutChangingAnything()
@@ -37,9 +37,9 @@ public class OnboardingRunShould : UnitTestMenuContainer
             List<string> calls = new List<string>();
             List<RecordingStep> steps = Steps(calls);
             OnboardingRun run = new OnboardingRun(steps, new MemoryOnboardingLedger());
-            OnboardingResult first = run.Apply(Contoso);
+            OnboardingResult first = run.Apply(Contoso, "owner");
             int appliesAfterFirst = steps.Sum(step => step.Applies);
-            OnboardingResult second = run.Apply(Contoso);
+            OnboardingResult second = run.Apply(Contoso, "owner");
             OnboardingPlan plan = run.Plan(Contoso);
             return new TwiceOutcome(first, second, appliesAfterFirst, steps.Sum(step => step.Applies), plan.Steps.All(step => step.AlreadyApplied && step.Changes.Count == 0));
         })
@@ -67,8 +67,8 @@ public class OnboardingRunShould : UnitTestMenuContainer
                 List<RecordingStep> steps = Steps(calls);
                 steps[failing].FailTimes = 1;
                 OnboardingRun run = new OnboardingRun(steps, new MemoryOnboardingLedger());
-                OnboardingResult first = run.Apply(Contoso);
-                OnboardingResult second = run.Apply(Contoso);
+                OnboardingResult first = run.Apply(Contoso, "owner");
+                OnboardingResult second = run.Apply(Contoso, "owner");
                 lines.Add($"{first.FailedStep}|{string.Join(",", first.Done)}|{string.Join(",", second.Done)}|{string.Join(",", second.Skipped)}|{string.Join(",", steps.Select(step => step.Applies))}|{steps[failing].LastResuming}");
             }
             return new ResumeOutcome(lines);
@@ -94,7 +94,7 @@ public class OnboardingRunShould : UnitTestMenuContainer
             steps[2].Refuse = true;
             MemoryOnboardingLedger ledger = new MemoryOnboardingLedger();
             OnboardingRun run = new OnboardingRun(steps, ledger);
-            string refused = OnboardingStores.Catch(() => run.Apply(Contoso));
+            string refused = OnboardingStores.Catch(() => run.Apply(Contoso, "owner"));
             return new RefuseOutcome(refused, steps.Sum(step => step.Applies), ledger.Writes);
         })
         .TheTest
@@ -118,18 +118,18 @@ public class OnboardingRunShould : UnitTestMenuContainer
             steps[2].FailTimes = 1;
             steps[2].FailWithPartial = true;
             OnboardingRun run = new OnboardingRun(steps, new MemoryOnboardingLedger());
-            run.Apply(Contoso);
+            run.Apply(Contoso, "owner");
             calls.Clear();
-            OnboardingResult undo = run.Undo(Contoso);
+            OnboardingResult undo = run.Undo(Contoso, "owner");
             List<string> undoCalls = calls.ToList();
-            OnboardingResult again = run.Undo(Contoso);
-            OnboardingResult reapplied = run.Apply(Contoso);
+            OnboardingResult again = run.Undo(Contoso, "owner");
+            OnboardingResult reapplied = run.Apply(Contoso, "owner");
             return new UndoOutcome(undo, undoCalls, steps.Select(step => string.Join(";", step.LastUndone ?? Array.Empty<string>())).ToList(), again, reapplied, steps[0].LastResuming);
         })
         .TheTest
         .ShouldPass<UndoOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"undo ran last step first ({string.Join(", ", outcome.UndoCalls)})", outcome.UndoCalls.SequenceEqual(new[] { "undo three", "undo two", "undo one" }));
+            because.ItsTrue($"undo ran last step first ({string.Join(", ", outcome.UndoCalls)})", outcome.UndoCalls.Where(call => call.StartsWith("undo ", StringComparison.Ordinal)).SequenceEqual(new[] { "undo three", "undo two", "undo one" }));
             because.ItsTrue($"each step got only what it recorded, the failed one its partial work ({string.Join(" ", outcome.Undone)})", outcome.Undone.SequenceEqual(new[] { "one:made", "two:made", "three:partial" }));
             because.ItsTrue("the first undo finished", outcome.Undo.Finished && outcome.Undo.Done.Count == 3);
             because.ItsTrue($"a second undo finds nothing to do ({string.Join(",", outcome.Again.Skipped)})", outcome.Again.Finished && outcome.Again.Done.Count == 0 && outcome.Again.Skipped.Count == 3);

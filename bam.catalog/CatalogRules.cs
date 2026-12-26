@@ -89,9 +89,29 @@ public sealed class CatalogRules
         }
 
         HashSet<string> domainNames = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, string> customerHostDomains = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (DomainEntry domain in domains)
         {
             string subject = $"domain {domain.Name}";
+            if (domain.CustomerHosts)
+            {
+                if (string.IsNullOrWhiteSpace(domain.Application))
+                {
+                    findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, "It takes customer hosts but names no application."));
+                }
+                else if (customerHostDomains.TryGetValue(domain.Application, out string? other))
+                {
+                    findings.Add(new CatalogFinding(CatalogFindingKind.Duplicate, subject, $"It takes customer hosts for {domain.Application}, and so does {other}; only one domain may."));
+                }
+                else
+                {
+                    customerHostDomains[domain.Application] = domain.Name;
+                }
+                if (domain.Status != DomainStatuses.Live)
+                {
+                    findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"It takes customer hosts but is {domain.Status}, not live."));
+                }
+            }
             if (!HostNames.IsDomain(domain.Name))
             {
                 findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"'{domain.Name}' is not a lower-case domain name."));

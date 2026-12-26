@@ -24,4 +24,10 @@ public class OnboardingStepData : KeyedAuditRepoData
 
     /// <summary>Why the step failed, when it did.</summary>
     public string? Failure { get; set; }
+
+    /// <summary>Who ran the step last: the signed-in owner's handle.</summary>
+    public string Actor { get; set; } = string.Empty;
+
+    /// <summary>The order's content hash when the step last ran.</summary>
+    public string ContentHash { get; set; } = string.Empty;
 }

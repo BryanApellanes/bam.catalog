@@ -9,6 +9,9 @@ public enum HostKind
     /// <summary>On one of our product domains, such as contoso.whoiam.is. Counts as soon as it's saved.</summary>
     Organization,
 
+    /// <summary>One of the organization's brands under one of our domains: seattlesbest.whoiam.is.</summary>
+    Brand,
+
     /// <summary>On a domain the customer owns, such as id.contoso.com. Counts only once a DNS record verifies it.</summary>
     CustomerDomain,
 }

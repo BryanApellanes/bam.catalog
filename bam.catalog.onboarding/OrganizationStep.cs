@@ -43,9 +43,12 @@ public sealed class OrganizationStep : IOnboardingStep
         {
             return new[] { $"Register the organization {order.OrganizationHandle} ({order.Name})." };
         }
-        if (resuming && existing.Name == order.Name)
+        if (resuming)
         {
-            return new[] { $"Check the organization {order.OrganizationHandle}, which an earlier attempt registered." };
+            // TODO: adopt it only when the name claim (bam.protocol, framework's name-claims story) says this order
+            // claimed it and the ledger holds its TenantId. A matching handle and name prove nothing: someone else may
+            // have registered it after this run stopped (threeheadz-tracker#94 revision 9, Name claims).
+            throw new OnboardingRefusedException($"The organization {order.OrganizationHandle} exists, and nothing proves this order made it. Check it by hand before resuming.");
         }
         throw new OnboardingRefusedException($"The handle {order.OrganizationHandle} is already taken by another organization.");
     }
@@ -55,14 +58,17 @@ public sealed class OrganizationStep : IOnboardingStep
     {
         Preview(order, resuming);
         string created = CreatedPrefix + order.OrganizationHandle;
-        if (Find(order.OrganizationHandle) is not null)
-        {
-            // Preview only lets an existing organization through when an earlier attempt of this run made it.
-            return new[] { created };
-        }
         _profiles.RegisterOrganization(new OrganizationRegistrationData { Handle = order.OrganizationHandle, Name = order.Name });
         return new[] { created };
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// TODO: refuse here, before any step is undone, when the organization holds people or records. Today only the
+    /// profile store's delete refuses, which runs last, after later steps were undone. It needs a check in
+    /// bam.protocol that deletes nothing (a follow-up to bam.protocol#345).
+    /// </remarks>
+    public string? CanUndo(OnboardingOrder order, IReadOnlyList<string> created) => null;
 
     /// <inheritdoc />
     public void Undo(OnboardingOrder order, IReadOnlyList<string> created)

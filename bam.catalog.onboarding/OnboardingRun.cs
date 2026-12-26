@@ -7,7 +7,7 @@ namespace Bam.Catalog.Onboarding;
 /// <see cref="Plan"/> changes nothing. <see cref="Apply"/> checks every remaining step before writing anything, skips
 /// steps already applied and stops at the first failure, so the next apply resumes there; applying a finished order
 /// again changes nothing. <see cref="Undo"/> walks the steps in reverse and takes back only what each recorded as
-/// created. Only one apply or undo runs per order at a time in this process.
+/// created. Only one apply or undo runs per order at a time in this process, which is the identity service, the only writer (revision 9).
 /// </summary>
 public sealed class OnboardingRun
 {
@@ -40,7 +40,7 @@ public sealed class OnboardingRun
     /// <exception cref="OnboardingRefusedException">A step can't apply the order.</exception>
     public OnboardingPlan Plan(OnboardingOrder order)
     {
-        ArgumentNullException.ThrowIfNull(order);
+        CheckOrder(order);
         List<PlannedStep> planned = new List<PlannedStep>();
         foreach (IOnboardingStep step in _steps)
         {
@@ -52,13 +52,17 @@ public sealed class OnboardingRun
 
     /// <summary>Applies the order, resuming where an earlier run stopped.</summary>
     /// <param name="order">The order.</param>
+    /// <param name="actor">Who is running it: the signed-in owner's handle, recorded with every step.</param>
     /// <returns>What was applied, skipped, and where it stopped if it did.</returns>
-    /// <exception cref="OnboardingRefusedException">A step can't apply the order; nothing was written.</exception>
-    public OnboardingResult Apply(OnboardingOrder order)
+    /// <exception cref="OnboardingRefusedException">A step can't apply the order, or the order changed since it was
+    /// applied; nothing was written.</exception>
+    public OnboardingResult Apply(OnboardingOrder order, string actor)
     {
-        ArgumentNullException.ThrowIfNull(order);
-        lock (Locks.GetOrAdd(order.Key, _ => new object()))
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        lock (Locks.GetOrAdd(order?.Key ?? string.Empty, _ => new object()))
         {
+            CheckOrder(order!);
+            string hash = order!.ContentHash;
             List<IOnboardingStep> remaining = _steps.Where(step => !IsApplied(order, step)).ToList();
 
             // Every remaining step says yes before any of them writes, so a refusal changes nothing.
@@ -74,21 +78,21 @@ public sealed class OnboardingRun
                 OnboardingStepRecord? earlier = _ledger.Find(order.Key, step.Name);
                 bool resuming = IsResuming(earlier);
                 IReadOnlyList<string> before = resuming ? earlier!.Created : Array.Empty<string>();
-                _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Started, before, null));
+                _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Started, before, null, actor, hash));
                 try
                 {
                     IReadOnlyList<string> created = step.Apply(order, resuming);
-                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Applied, Merge(before, created), null));
+                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Applied, Merge(before, created), null, actor, hash));
                     done.Add(step.Name);
                 }
                 catch (OnboardingStepException ex)
                 {
-                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Failed, Merge(before, ex.Created), ex.Message));
+                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Failed, Merge(before, ex.Created), ex.Message, actor, hash));
                     return new OnboardingResult(done, skipped, step.Name, ex.Message);
                 }
                 catch (Exception ex)
                 {
-                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Failed, before, ex.Message));
+                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Failed, before, ex.Message, actor, hash));
                     return new OnboardingResult(done, skipped, step.Name, ex.Message);
                 }
             }
@@ -97,16 +101,40 @@ public sealed class OnboardingRun
     }
 
     /// <summary>
-    /// Takes back what applying the order created, last step first. A step never applied, or already undone, is
-    /// skipped; a failure stops the undo there, and running it again resumes.
+    /// Takes back what applying the order created, last step first. Every step is asked first whether its undo may
+    /// run, and one refusal changes nothing, so a customer that has gone live keeps everything. A step never applied,
+    /// or already undone, is skipped; a failure stops the undo there, and running it again resumes.
     /// </summary>
     /// <param name="order">The order.</param>
+    /// <param name="actor">Who is running it, recorded with every step undone.</param>
     /// <returns>What was undone, skipped, and where it stopped if it did.</returns>
-    public OnboardingResult Undo(OnboardingOrder order)
+    /// <exception cref="OnboardingRefusedException">A step's undo may not run, or the order changed; nothing was undone.</exception>
+    public OnboardingResult Undo(OnboardingOrder order, string actor)
     {
         ArgumentNullException.ThrowIfNull(order);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
         lock (Locks.GetOrAdd(order.Key, _ => new object()))
         {
+            RefuseAChangedOrder(order);
+            List<string> refusals = new List<string>();
+            foreach (IOnboardingStep step in _steps.AsEnumerable().Reverse())
+            {
+                OnboardingStepRecord? recorded = _ledger.Find(order.Key, step.Name);
+                if (recorded is null || recorded.Status == OnboardingStepStatus.Undone)
+                {
+                    continue;
+                }
+                string? refusal = step.CanUndo(order, recorded.Created);
+                if (refusal is not null)
+                {
+                    refusals.Add($"{step.Name}: {refusal}");
+                }
+            }
+            if (refusals.Count > 0)
+            {
+                throw new OnboardingRefusedException("Nothing was undone. " + string.Join(" ", refusals));
+            }
+
             List<string> done = new List<string>();
             List<string> skipped = new List<string>();
             foreach (IOnboardingStep step in _steps.AsEnumerable().Reverse())
@@ -120,7 +148,7 @@ public sealed class OnboardingRun
                 try
                 {
                     step.Undo(order, record.Created);
-                    _ledger.Record(record with { Status = OnboardingStepStatus.Undone, Failure = null });
+                    _ledger.Record(record with { Status = OnboardingStepStatus.Undone, Failure = null, Actor = actor });
                     done.Add(step.Name);
                 }
                 catch (Exception ex)
@@ -129,6 +157,27 @@ public sealed class OnboardingRun
                 }
             }
             return new OnboardingResult(done, skipped, null, null);
+        }
+    }
+
+    // The order must say whether the customer may be listed, and a key already in the ledger must carry the same
+    // contents: a changed order is a change to an existing customer, which this run doesn't do.
+    private void CheckOrder(OnboardingOrder order)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+        if (order.Listing is null)
+        {
+            throw new OnboardingRefusedException("The order must say listed or unlisted: whether the customer agreed to appear in public certificate logs.");
+        }
+        RefuseAChangedOrder(order);
+    }
+
+    private void RefuseAChangedOrder(OnboardingOrder order)
+    {
+        string hash = order.ContentHash;
+        if (_ledger.Find(order.Key).Any(record => record.ContentHash != hash))
+        {
+            throw new OnboardingRefusedException($"The order {order.Key} changed since it was applied. Use the change commands for an existing customer.");
         }
     }
 

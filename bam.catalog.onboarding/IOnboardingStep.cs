@@ -28,6 +28,15 @@ public interface IOnboardingStep
     /// <returns>What was created: handles and host names, never secret values.</returns>
     IReadOnlyList<string> Apply(OnboardingOrder order, bool resuming);
 
+    /// <summary>
+    /// Says whether <see cref="Undo"/> may run, changing nothing. The run asks every step before undoing any, so a
+    /// customer that has gone live loses nothing (threeheadz-tracker#94, revision 9).
+    /// </summary>
+    /// <param name="order">The order.</param>
+    /// <param name="created">What the step recorded.</param>
+    /// <returns>Null when the undo may run, otherwise why not.</returns>
+    string? CanUndo(OnboardingOrder order, IReadOnlyList<string> created);
+
     /// <summary>Takes back what <see cref="Apply"/> recorded as created, and nothing else.</summary>
     /// <param name="order">The order.</param>
     /// <param name="created">What the step recorded.</param>

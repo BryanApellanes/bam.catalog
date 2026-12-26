@@ -35,9 +35,9 @@ internal sealed class FixedCatalogSource : ICatalogSource
         Domains = new List<DomainEntry>
         {
             new DomainEntry { Name = "threeheadz.com", Roles = new List<string> { DomainRoles.Organization, DomainRoles.Product }, MainRole = DomainRoles.Organization, Status = "live", Application = "digital-operations", Pages = new List<string> { "retail" } },
-            new DomainEntry { Name = "whoiam.is", Roles = new List<string> { DomainRoles.Application, DomainRoles.Product }, MainRole = DomainRoles.Product, Status = "live", Application = "identity" },
-            new DomainEntry { Name = "twice.one", Roles = new List<string> { DomainRoles.Application }, MainRole = DomainRoles.Application, Status = "live", Application = "twice" },
-            new DomainEntry { Name = "twice.two", Roles = new List<string> { DomainRoles.Application }, MainRole = DomainRoles.Application, Status = "live", Application = "twice" },
+            new DomainEntry { Name = "whoiam.is", Roles = new List<string> { DomainRoles.Application, DomainRoles.Product }, MainRole = DomainRoles.Product, Status = "live", Application = "identity", CustomerHosts = true },
+            new DomainEntry { Name = "twice.one", Roles = new List<string> { DomainRoles.Application }, MainRole = DomainRoles.Application, Status = "live", Application = "twice", CustomerHosts = true },
+            new DomainEntry { Name = "twice.two", Roles = new List<string> { DomainRoles.Application }, MainRole = DomainRoles.Application, Status = "live", Application = "twice", CustomerHosts = true },
         },
     };
 }
@@ -112,6 +112,14 @@ internal sealed class RecordingStep : IOnboardingStep
             throw new InvalidOperationException(Name + " failed");
         }
         return new[] { Name + ":made" };
+    }
+
+    public string? RefuseUndo { get; set; }
+
+    public string? CanUndo(OnboardingOrder order, IReadOnlyList<string> created)
+    {
+        _calls.Add("can-undo " + Name);
+        return RefuseUndo;
     }
 
     public void Undo(OnboardingOrder order, IReadOnlyList<string> created)

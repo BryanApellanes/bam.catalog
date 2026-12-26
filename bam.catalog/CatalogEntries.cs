@@ -111,6 +111,13 @@ public sealed record DomainEntry
     public string? Application { get; init; }
 
     /// <summary>
+    /// Whether customers of <see cref="Application"/> get host names under this domain (contoso.whoiam.is). At most one
+    /// domain per application says so, it must name an application and be live, and onboarding refuses an
+    /// application that has none (threeheadz-tracker#94, revision 9).
+    /// </summary>
+    public bool CustomerHosts { get; init; }
+
+    /// <summary>
     /// Subdomains that are pages of this site rather than customers or applications, e.g. <c>retail</c> under
     /// threeheadz.com. Their names are reserved, so nobody can register them as handles.
     /// </summary>

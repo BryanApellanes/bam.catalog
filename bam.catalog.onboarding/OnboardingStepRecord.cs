@@ -22,4 +22,6 @@ public enum OnboardingStepStatus
 /// <param name="Status">Where the step stands.</param>
 /// <param name="Created">What the step created.</param>
 /// <param name="Failure">Why it failed, when it did.</param>
-public sealed record OnboardingStepRecord(string OrderKey, string Step, OnboardingStepStatus Status, IReadOnlyList<string> Created, string? Failure);
+/// <param name="Actor">Who ran it: the signed-in owner's handle.</param>
+/// <param name="ContentHash">The order's <see cref="OnboardingOrder.ContentHash"/> when it ran.</param>
+public sealed record OnboardingStepRecord(string OrderKey, string Step, OnboardingStepStatus Status, IReadOnlyList<string> Created, string? Failure, string Actor, string ContentHash);
