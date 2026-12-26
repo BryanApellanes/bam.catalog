@@ -1,4 +1,5 @@
 using Bam.Data.Repositories;
+using Bam.DependencyInjection;
 using Bam.Protocol.Profile;
 
 namespace Bam.Catalog.Onboarding;

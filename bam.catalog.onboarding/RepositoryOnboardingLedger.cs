@@ -22,11 +22,11 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
         OnboardingStepData? existing = Rows(record.OrderKey).FirstOrDefault(row => row.Step == record.Step);
         if (existing is null)
         {
-            _repository.Create(new OnboardingStepData { OrderKey = record.OrderKey, Step = record.Step, Status = record.Status.ToString(), Created = created, Failure = record.Failure });
+            _repository.Create(new OnboardingStepData { OrderKey = record.OrderKey, Step = record.Step, Status = record.Status.ToString(), CreatedItems = created, Failure = record.Failure });
             return;
         }
         existing.Status = record.Status.ToString();
-        existing.Created = created;
+        existing.CreatedItems = created;
         existing.Failure = record.Failure;
         _repository.Update(existing);
     }
@@ -47,6 +47,6 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
             row.OrderKey,
             row.Step,
             Enum.TryParse(row.Status, out OnboardingStepStatus status) ? status : OnboardingStepStatus.Started,
-            string.IsNullOrEmpty(row.Created) ? Array.Empty<string>() : row.Created.Split('\n'),
+            string.IsNullOrEmpty(row.CreatedItems) ? Array.Empty<string>() : row.CreatedItems.Split('\n'),
             row.Failure);
 }
