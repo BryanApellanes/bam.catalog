@@ -44,12 +44,12 @@ public class HostLabelShould : UnitTestMenuContainer
     {
         When.A<HostLabelShould>("asks whether each reserved name, and some ordinary ones, is reserved", () => this, _ =>
         {
-            string[] mustBeReserved = { "dev", "test", "prod", "www", "api", "admin", "mail", "smtp", "imap", "webmail", "autodiscover", "login", "signin", "id", "billing" };
+            string[] mustBeReserved = { "dev", "test", "prod", "www", "api", "admin", "mail", "smtp", "imap", "webmail", "autodiscover", "login", "signin", "billing" };
             return new ReservedOutcome(
                 HostLabel.ReservedNames.Count,
                 HostLabel.ReservedNames.Where(name => !HostLabel.TryParse(name, out HostLabel label) || !label.IsReserved).ToList(),
                 mustBeReserved.Where(name => !HostLabel.ReservedNames.Contains(name)).ToList(),
-                new[] { "starbucks", "contoso", "lumberjack", "devs", "tests" }.Where(name => HostLabel.Parse(name).IsReserved).ToList(),
+                new[] { "starbucks", "contoso", "lumberjack", "devs", "tests", "id", "identity" }.Where(name => HostLabel.Parse(name).IsReserved).ToList(),
                 default(HostLabel).IsReserved);
         })
         .TheTest

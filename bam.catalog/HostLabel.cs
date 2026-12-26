@@ -20,8 +20,9 @@ public readonly record struct HostLabel
         // Mail and other services' names.
         "mail", "email", "smtp", "imap", "pop", "pop3", "mx", "webmail", "autodiscover", "autoconfig", "ns", "ns1",
         "ns2", "dns", "ftp", "sftp", "ssh", "vpn",
-        // Names that would mislead someone signing in or paying.
-        "login", "logout", "signin", "signup", "auth", "oauth", "sso", "id", "identity", "account", "accounts",
+        // Names that would mislead someone signing in or paying. Not "id" or "identity": the design names
+        // id.starbucks.com as an application's host, and an application handle is reserved through the catalog anyway.
+        "login", "logout", "signin", "signup", "auth", "oauth", "sso", "account", "accounts",
         "passkey", "passkeys", "security", "billing", "pay", "payment", "payments", "owner", "root", "system",
         "internal", "localhost",
     };

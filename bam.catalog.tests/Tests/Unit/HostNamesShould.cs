@@ -20,7 +20,8 @@ public class HostNamesShould : UnitTestMenuContainer
                 levels.Select(level => names.ForOrganization(starbucks, "whoiam.is", level)).ToList(),
                 levels.Select(level => names.ForCustomerDomain(identity, "starbucks.com", level)).ToList(),
                 names.ForOrganization(HostLabel.Parse("contoso"), "threeheadz.com", CatalogLevel.Prod),
-                names.ForCustomerDomain(HostLabel.Parse("assistant"), "threeheadz.com", CatalogLevel.Prod));
+                names.ForCustomerDomain(HostLabel.Parse("assistant"), "threeheadz.com", CatalogLevel.Prod),
+                names.ForCustomerDomain(HostLabel.Parse("id"), "starbucks.com", CatalogLevel.Prod));
         })
         .TheTest
         .ShouldPass<ShapesOutcome>((because, outcome) =>
@@ -30,6 +31,7 @@ public class HostNamesShould : UnitTestMenuContainer
             because.ItsTrue($"an application on a customer's domain follows the same order ({string.Join(" ", outcome.CustomerDomain)})", outcome.CustomerDomain.SequenceEqual(new[] { "identity.dev.starbucks.com", "identity.test.starbucks.com", "identity.starbucks.com" }));
             because.ItsTrue($"threeheadz.com carries a customer ({outcome.Contoso})", outcome.Contoso == "contoso.threeheadz.com");
             because.ItsTrue($"and our own application ({outcome.Assistant})", outcome.Assistant == "assistant.threeheadz.com");
+            because.ItsTrue($"the design's own example works ({outcome.DesignExample})", outcome.DesignExample == "id.starbucks.com");
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -84,7 +86,7 @@ public class HostNamesShould : UnitTestMenuContainer
         }
     }
 
-    private sealed record ShapesOutcome(List<string> Product, List<string> Organization, List<string> CustomerDomain, string Contoso, string Assistant);
+    private sealed record ShapesOutcome(List<string> Product, List<string> Organization, List<string> CustomerDomain, string Contoso, string Assistant, string DesignExample);
 
     private sealed record RefusalOutcome(bool ReservedOrganization, bool ReservedApplication, bool DefaultLabel, List<string> AcceptedDomains, bool BadLevelProduct, bool BadLevelOrganization, bool LongIsDomain, bool TooLong);
 }
