@@ -14,14 +14,14 @@ public class CatalogRulesShould : UnitTestMenuContainer
             CatalogDocument document = Sound();
             CatalogRules rules = new CatalogRules();
             IReadOnlySet<string> reserved = rules.ReservedNames(document);
-            return new SoundOutcome(rules.Check(document).Select(finding => finding.ToString()).ToList(), reserved.Contains("www"), reserved.Contains("logger"), reserved.Contains("retail"), reserved.Contains("starbucks"),
+            return new SoundOutcome(rules.Check(document).Select(finding => finding.ToString()).ToList(), reserved.Contains("www") && reserved.Contains("id"), reserved.Contains("logger"), reserved.Contains("retail"), reserved.Contains("starbucks"),
                 document.Product("lumberjack")?.Name, document.Domain("whoiam.is")?.MainRole, document.Sku("nope"));
         })
         .TheTest
         .ShouldPass<SoundOutcome>((because, outcome) =>
         {
             because.ItsTrue($"there are no findings ({string.Join("; ", outcome.Findings)})", outcome.Findings.Count == 0);
-            because.ItsTrue("our own names are reserved", outcome.ReservesWww);
+            because.ItsTrue("our own names are reserved, including those only organizations can't take (id)", outcome.ReservesWww);
             because.ItsTrue("so is every application handle", outcome.ReservesApplication);
             because.ItsTrue("and every domain's page", outcome.ReservesPage);
             because.ItsTrue("but not a customer's name", !outcome.ReservesCustomer);
@@ -86,6 +86,8 @@ public class CatalogRulesShould : UnitTestMenuContainer
             document.Bundles.Add(new BundleEntry { Handle = "hollow", Name = "Hollow", Skus = null! });
             document.Domains.Add(new DomainEntry { Name = "Bad.Domain", Roles = new List<string> { "tenant" }, MainRole = "brand", Status = "gone", Pages = new List<string> { "ok", "Not_OK", "ok" } });
             document.Domains.Add(new DomainEntry { Name = "whoiam.is", Roles = new List<string>(), MainRole = "", Status = DomainStatuses.Live });
+            document.Domains.Add(new DomainEntry { Name = "example.org", Roles = new List<string> { DomainRoles.Unused, null! }, MainRole = DomainRoles.Unused, Status = DomainStatuses.Reserved, Organization = " ", Brand = "", Pages = null! });
+            document.Products.Add(new ProductEntry { Handle = "nulls", Name = "Nulls", Applications = new List<string> { "logger", null! } });
             return new FormsOutcome(Describe(rules.Check(document)));
         })
         .TheTest
@@ -99,6 +101,8 @@ public class CatalogRulesShould : UnitTestMenuContainer
                 "Invalid sku odd: Its quantity is 0; it must be more than zero.",
                 "Missing sku odd: It has no unit.",
                 "Invalid sku odd: Its interval 'weekly' is not one of once, month, year.",
+                "Missing application #6: It is null.",
+                "Missing bundle hollow: Its skus list is null; leave it out or use [].",
                 "Missing bundle hollow: It holds no SKU.",
                 "Invalid domain Bad.Domain: 'Bad.Domain' is not a lower-case domain name.",
                 "Invalid domain Bad.Domain: Role 'tenant' is not one of organization, brand, application, product, feature, store, showcase, unused.",
@@ -109,11 +113,46 @@ public class CatalogRulesShould : UnitTestMenuContainer
                 "Duplicate domain whoiam.is: It appears more than once.",
                 "Missing domain whoiam.is: It plays no role.",
                 "Invalid domain whoiam.is: Its main role '' is not one of its roles.",
+                "Invalid domain example.org: Its roles list holds a null.",
+                "Invalid domain example.org: Its organization is blank; leave it out instead.",
+                "Invalid domain example.org: Its brand is blank; leave it out instead.",
+                "Missing domain example.org: Its pages list is null; leave it out or use [].",
+                "Invalid product nulls: Its applications list holds a null.",
             };
             List<string> missing = expected.Where(line => !outcome.Findings.Contains(line)).ToList();
             List<string> extra = outcome.Findings.Where(line => !expected.Contains(line)).ToList();
             because.ItsTrue($"each bad value is found ({Join(missing)} missing)", missing.Count == 0);
             because.ItsTrue($"and nothing else ({Join(extra)} extra)", extra.Count == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReportNullListsAndLookUpWithoutThrowing()
+    {
+        When.A<CatalogRulesShould>("checks a document whose lists are null or hold nulls, and looks entries up in it", () => this, _ =>
+        {
+            CatalogRules rules = new CatalogRules();
+            CatalogDocument nulls = new CatalogDocument { Applications = null!, Products = new List<ProductEntry> { null! }, Skus = null!, Bundles = null!, Domains = null! };
+            List<string> findings = Describe(rules.Check(nulls));
+            return new NullsOutcome(findings, nulls.Application("logger") is null && nulls.Product("x") is null && nulls.Sku("x") is null && nulls.Bundle("x") is null && nulls.Domain("x") is null,
+                rules.ReservedNames(nulls).Count == HostLabel.ReservedNames.Count + HostLabel.OrganizationReservedNames.Count);
+        })
+        .TheTest
+        .ShouldPass<NullsOutcome>((because, outcome) =>
+        {
+            string[] expected =
+            {
+                "Missing catalog: The applications list is null; leave it out or use [].",
+                "Missing product #1: It is null.",
+                "Missing catalog: The skus list is null; leave it out or use [].",
+                "Missing catalog: The bundles list is null; leave it out or use [].",
+                "Missing catalog: The domains list is null; leave it out or use [].",
+            };
+            because.ItsTrue($"each null list and entry is reported ({Join(outcome.Findings)})", outcome.Findings.SequenceEqual(expected));
+            because.ItsTrue("lookups answer null instead of throwing", outcome.LookupsNull);
+            because.ItsTrue("the reserved names are just the built-in ones", outcome.ReservedBuiltInOnly);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -155,4 +194,6 @@ public class CatalogRulesShould : UnitTestMenuContainer
     private sealed record BrokenOutcome(List<string> MissingProduct, List<string> Duplicate, List<string> UnknownSku, List<string> Reserved, List<string> UnknownApplication);
 
     private sealed record FormsOutcome(List<string> Findings);
+
+    private sealed record NullsOutcome(List<string> Findings, bool LookupsNull, bool ReservedBuiltInOnly);
 }

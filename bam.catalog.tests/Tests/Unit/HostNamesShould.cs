@@ -50,6 +50,7 @@ public class HostNamesShould : UnitTestMenuContainer
             return new RefusalOutcome(
                 Throws(() => names.ForOrganization(HostLabel.Parse("www"), "whoiam.is", CatalogLevel.Prod)),
                 Throws(() => names.ForCustomerDomain(HostLabel.Parse("admin"), "starbucks.com", CatalogLevel.Prod)),
+                Throws(() => names.ForOrganization(HostLabel.Parse("id"), "whoiam.is", CatalogLevel.Prod)) && Throws(() => names.ForOrganization(HostLabel.Parse("identity"), "whoiam.is", CatalogLevel.Test)),
                 Throws(() => names.ForOrganization(default, "whoiam.is", CatalogLevel.Prod)),
                 badDomains.Where(domain => !Throws(() => names.ForOrganization(starbucks, domain, CatalogLevel.Prod)) || !Throws(() => names.ForProduct(domain, CatalogLevel.Prod))).ToList(),
                 Throws(() => names.ForProduct("whoiam.is", (CatalogLevel)7)),
@@ -62,6 +63,7 @@ public class HostNamesShould : UnitTestMenuContainer
         {
             because.ItsTrue("a reserved organization label is refused", outcome.ReservedOrganization);
             because.ItsTrue("a reserved application label is refused", outcome.ReservedApplication);
+            because.ItsTrue("id and identity are refused for an organization on our domain (id.starbucks.com stays allowed for an application)", outcome.OrganizationOnly);
             because.ItsTrue("default(HostLabel) is refused", outcome.DefaultLabel);
             because.ItsTrue($"each bad domain is refused ({string.Join(" ", outcome.AcceptedDomains)} accepted)", outcome.AcceptedDomains.Count == 0);
             because.ItsTrue("an undefined level is refused for a product", outcome.BadLevelProduct);
@@ -88,5 +90,5 @@ public class HostNamesShould : UnitTestMenuContainer
 
     private sealed record ShapesOutcome(List<string> Product, List<string> Organization, List<string> CustomerDomain, string Contoso, string Assistant, string DesignExample);
 
-    private sealed record RefusalOutcome(bool ReservedOrganization, bool ReservedApplication, bool DefaultLabel, List<string> AcceptedDomains, bool BadLevelProduct, bool BadLevelOrganization, bool LongIsDomain, bool TooLong);
+    private sealed record RefusalOutcome(bool ReservedOrganization, bool ReservedApplication, bool OrganizationOnly, bool DefaultLabel, List<string> AcceptedDomains, bool BadLevelProduct, bool BadLevelOrganization, bool LongIsDomain, bool TooLong);
 }

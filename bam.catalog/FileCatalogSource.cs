@@ -6,8 +6,9 @@ namespace Bam.Catalog;
 /// <summary>
 /// Reads <c>catalog.json</c> and checks it with <see cref="CatalogRules"/>. A broken catalog stops the host at start-up,
 /// like bam.sites' <c>FileSiteContentSource</c>, so a release gate sees a failed container rather than a site that is
-/// "up" with the wrong map. A field the model doesn't know is refused rather than ignored, so a misspelt key can't
-/// quietly drop a value.
+/// "up" with the wrong map. A field the model doesn't know is refused rather than ignored, and so is a key given twice
+/// (in any case), so neither a misspelt key nor a repeated one can quietly drop a value. A null list or entry is
+/// reported by <see cref="CatalogRules"/>, so a loaded document never holds one.
 /// </summary>
 public sealed class FileCatalogSource : ICatalogSource
 {
@@ -23,6 +24,7 @@ public sealed class FileCatalogSource : ICatalogSource
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false,
     };
 
     private readonly string _path;
@@ -53,10 +55,20 @@ public sealed class FileCatalogSource : ICatalogSource
             throw new CatalogException(new[] { $"{name} is {file.Length} bytes; the most read is {MaximumBytes}." });
         }
 
+        string text;
+        try
+        {
+            text = File.ReadAllText(_path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new CatalogException(new[] { $"{name} can't be read: {e.Message}" });
+        }
+
         CatalogDocument? document;
         try
         {
-            document = JsonSerializer.Deserialize<CatalogDocument>(File.ReadAllText(_path), Json);
+            document = JsonSerializer.Deserialize<CatalogDocument>(text, Json);
         }
         catch (JsonException e)
         {

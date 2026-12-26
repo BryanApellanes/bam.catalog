@@ -12,7 +12,7 @@ The library depends only on .NET. Its tests use bam.test.
 | `ProductEntry` | The named offer a customer subscribes to (Lumberjack) | `applications`: one or more application handles |
 | `SkuEntry` | One purchasable size: `quantity`, `unit` and `interval` (`once`, `month` or `year`) | `product` |
 | `BundleEntry` | A named set of SKUs sold together | `skus` |
-| `DomainEntry` | One of our domains, every `roles` entry it plays, its `mainRole`, `status`, and the `pages` under it | optional `product`, `application` |
+| `DomainEntry` | One of our domains, every `roles` entry it plays, its `mainRole`, `status`, the `pages` under it, and optionally the `organization` and `brand` it's known by | optional `product`, `application` |
 
 Roles are `organization`, `brand`, `application`, `product`, `feature`, `store`, `showcase` and `unused`. Statuses are `live`, `parked`, `reserved` and `unused`. Who our customers are (organizations, brands, branding, customer hosts) never goes in the catalog; that lives in a database.
 
@@ -28,7 +28,7 @@ Roles are `organization`, `brand`, `application`, `product`, `feature`, `store`,
 }
 ```
 
-`FileCatalogSource` reads it, refuses a field it doesn't know, and throws `CatalogException` listing every problem, so a host with a broken catalog doesn't start. Comments and trailing commas are allowed; the file can be at most 1 MiB.
+`FileCatalogSource` reads it and throws `CatalogException` listing every problem, so a host with a broken catalog doesn't start. It refuses a field it doesn't know and a key given twice (in any case), so neither a misspelling nor a repeat can quietly drop a value; a null list, entry or value is a rule finding, so a loaded catalog holds none. Comments and trailing commas are allowed; the file can be at most 1 MiB.
 
 ## The rules
 
@@ -36,13 +36,14 @@ Roles are `organization`, `brand`, `application`, `product`, `feature`, `store`,
 - **Handles:** every handle is a `HostLabel` and appears once in its kind.
 - **Links:** every product, SKU, bundle and domain link names an entry that exists.
 - **Reserved names:** no application takes one of our own names or a domain's page.
+- **Nulls:** a null list, entry or list value is reported.
 - **Values:** names are present; a SKU's quantity is more than zero, with a unit and a known interval; a domain is a lower-case domain name with known roles, a main role among them, a known status and well-formed, unrepeated pages.
 
 `CatalogRules.ReservedNames` is the list onboarding checks a new organization's name against: our own names, every application handle and every page.
 
 ## Host names
 
-`HostLabel` is one part of a host name: 1 to 63 lower-case letters, digits and hyphens, with no hyphen at either end and no `--` in the third and fourth places (the `xn--` slot that can hide look-alike letters). `IsReserved` covers the levels, our own hosts, mail names and names that would mislead someone signing in or paying (`HostLabel.ReservedNames`).
+`HostLabel` is one part of a host name: 1 to 63 lower-case letters, digits and hyphens, with no hyphen at either end and no `--` in the third and fourth places (the `xn--` slot that can hide look-alike letters). `IsReserved` covers the levels, our own hosts, mail names and names that would mislead someone signing in or paying (`HostLabel.ReservedNames`). `IsReservedForOrganizations` adds `id` and `identity` (`HostLabel.OrganizationReservedNames`): fine for an application on a customer's own domain (`id.starbucks.com`), never for an organization on ours. `CatalogRules.ReservedNames` includes both lists.
 
 `HostNames` builds the three shapes, with the organization or application first and then the level:
 
@@ -52,7 +53,7 @@ Roles are `organization`, `brand`, `application`, `product`, `feature`, `store`,
 | `ForOrganization(starbucks, "whoiam.is", level)` | `starbucks.dev.whoiam.is` | `starbucks.test.whoiam.is` | `starbucks.whoiam.is` |
 | `ForCustomerDomain(identity, "starbucks.com", level)` | `identity.dev.starbucks.com` | `identity.test.starbucks.com` | `identity.starbucks.com` |
 
-A reserved label, `default(HostLabel)`, a domain that isn't lower case, or a host over 253 characters throws `ArgumentException`. A host name picks branding and suggests an organization; it never proves who may enter.
+A reserved label (for `ForOrganization`, one reserved for organizations), `default(HostLabel)`, a domain that isn't lower case, or a host over 253 characters throws `ArgumentException`. A host name picks branding and suggests an organization; it never proves who may enter.
 
 ## Tests
 

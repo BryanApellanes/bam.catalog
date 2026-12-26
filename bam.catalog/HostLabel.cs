@@ -20,12 +20,16 @@ public readonly record struct HostLabel
         // Mail and other services' names.
         "mail", "email", "smtp", "imap", "pop", "pop3", "mx", "webmail", "autodiscover", "autoconfig", "ns", "ns1",
         "ns2", "dns", "ftp", "sftp", "ssh", "vpn",
-        // Names that would mislead someone signing in or paying. Not "id" or "identity": the design names
-        // id.starbucks.com as an application's host, and an application handle is reserved through the catalog anyway.
+        // Names that would mislead someone signing in or paying. "id" and "identity" are in OrganizationOnly
+        // instead: the design names id.starbucks.com as an application's host on a customer's own domain.
         "login", "logout", "signin", "signup", "auth", "oauth", "sso", "account", "accounts",
         "passkey", "passkeys", "security", "billing", "pay", "payment", "payments", "owner", "root", "system",
         "internal", "localhost",
     };
+
+    // Fine for an application on a customer's own domain (id.starbucks.com), wrong for an organization on ours
+    // (id.whoiam.is would look like our own sign-in).
+    private static readonly HashSet<string> OrganizationOnly = new HashSet<string>(StringComparer.Ordinal) { "id", "identity" };
 
     private readonly string? _value;
 
@@ -43,8 +47,20 @@ public readonly record struct HostLabel
     /// </summary>
     public bool IsReserved => _value is not null && Reserved.Contains(_value);
 
+    /// <summary>
+    /// Whether an organization or brand may not take the label as its host: <see cref="IsReserved"/>, or one of
+    /// <see cref="OrganizationReservedNames"/>.
+    /// </summary>
+    public bool IsReservedForOrganizations => IsReserved || (_value is not null && OrganizationOnly.Contains(_value));
+
     /// <summary>The names no organization, brand or application may take, whatever the catalog says.</summary>
     public static IReadOnlyCollection<string> ReservedNames => Reserved;
+
+    /// <summary>
+    /// The names an application may take on a customer's own domain but no organization or brand may take on ours,
+    /// such as <c>id</c>.
+    /// </summary>
+    public static IReadOnlyCollection<string> OrganizationReservedNames => OrganizationOnly;
 
     /// <summary>Parses a label, refusing anything that isn't in the one allowed form. Nothing is lower-cased for you.</summary>
     /// <param name="text">The text.</param>

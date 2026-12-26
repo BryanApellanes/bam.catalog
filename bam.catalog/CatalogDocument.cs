@@ -25,25 +25,30 @@ public sealed class CatalogDocument
     /// <summary>The application with this handle, or null.</summary>
     /// <param name="handle">The handle.</param>
     /// <returns>The entry, or null.</returns>
-    public ApplicationEntry? Application(string handle) => Applications.FirstOrDefault(entry => entry?.Handle == handle);
+    public ApplicationEntry? Application(string handle) => Find(Applications, entry => entry.Handle == handle);
 
     /// <summary>The product with this handle, or null.</summary>
     /// <param name="handle">The handle.</param>
     /// <returns>The entry, or null.</returns>
-    public ProductEntry? Product(string handle) => Products.FirstOrDefault(entry => entry?.Handle == handle);
+    public ProductEntry? Product(string handle) => Find(Products, entry => entry.Handle == handle);
 
     /// <summary>The SKU with this handle, or null.</summary>
     /// <param name="handle">The handle.</param>
     /// <returns>The entry, or null.</returns>
-    public SkuEntry? Sku(string handle) => Skus.FirstOrDefault(entry => entry?.Handle == handle);
+    public SkuEntry? Sku(string handle) => Find(Skus, entry => entry.Handle == handle);
 
     /// <summary>The bundle with this handle, or null.</summary>
     /// <param name="handle">The handle.</param>
     /// <returns>The entry, or null.</returns>
-    public BundleEntry? Bundle(string handle) => Bundles.FirstOrDefault(entry => entry?.Handle == handle);
+    public BundleEntry? Bundle(string handle) => Find(Bundles, entry => entry.Handle == handle);
 
     /// <summary>The domain with this name, or null.</summary>
     /// <param name="name">The domain, e.g. <c>whoiam.is</c>.</param>
     /// <returns>The entry, or null.</returns>
-    public DomainEntry? Domain(string name) => Domains.FirstOrDefault(entry => entry?.Name == name);
+    public DomainEntry? Domain(string name) => Find(Domains, entry => entry.Name == name);
+
+    // A document built in code may hold a null list or entry; a lookup answers null rather than throwing.
+    // FileCatalogSource never returns one: CatalogRules reports every null.
+    private static T? Find<T>(List<T>? entries, Func<T, bool> match) where T : class =>
+        entries?.FirstOrDefault(entry => entry is not null && match(entry));
 }

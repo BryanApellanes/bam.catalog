@@ -50,7 +50,9 @@ public class HostLabelShould : UnitTestMenuContainer
                 HostLabel.ReservedNames.Where(name => !HostLabel.TryParse(name, out HostLabel label) || !label.IsReserved).ToList(),
                 mustBeReserved.Where(name => !HostLabel.ReservedNames.Contains(name)).ToList(),
                 new[] { "starbucks", "contoso", "lumberjack", "devs", "tests", "id", "identity" }.Where(name => HostLabel.Parse(name).IsReserved).ToList(),
-                default(HostLabel).IsReserved);
+                default(HostLabel).IsReserved,
+                HostLabel.OrganizationReservedNames.All(name => HostLabel.Parse(name).IsReservedForOrganizations && !HostLabel.Parse(name).IsReserved),
+                HostLabel.Parse("www").IsReservedForOrganizations && !HostLabel.Parse("starbucks").IsReservedForOrganizations && HostLabel.OrganizationReservedNames.Contains("id"));
         })
         .TheTest
         .ShouldPass<ReservedOutcome>((because, outcome) =>
@@ -59,6 +61,8 @@ public class HostLabelShould : UnitTestMenuContainer
             because.ItsTrue($"the levels, our own hosts, mail names and sign-in names are all reserved ({string.Join(" ", outcome.Missing)} missing)", outcome.Missing.Count == 0);
             because.ItsTrue($"ordinary names aren't, even near a reserved one ({string.Join(" ", outcome.WronglyReserved)})", outcome.WronglyReserved.Count == 0);
             because.ItsTrue("default(HostLabel) isn't reserved", !outcome.DefaultReserved);
+            because.ItsTrue("id and identity are reserved for organizations only", outcome.OrganizationOnly);
+            because.ItsTrue("every reserved name is reserved for organizations too, and an ordinary one isn't", outcome.OrganizationCoversReserved);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -79,5 +83,5 @@ public class HostLabelShould : UnitTestMenuContainer
 
     private sealed record FormOutcome(List<string> RefusedGood, List<string> AcceptedBad, bool NullParsed, bool DefaultIsValid, string DefaultValue, bool EqualByValue, string Printed, bool ParseThrows);
 
-    private sealed record ReservedOutcome(int Count, List<string> NotMarked, List<string> Missing, List<string> WronglyReserved, bool DefaultReserved);
+    private sealed record ReservedOutcome(int Count, List<string> NotMarked, List<string> Missing, List<string> WronglyReserved, bool DefaultReserved, bool OrganizationOnly, bool OrganizationCoversReserved);
 }

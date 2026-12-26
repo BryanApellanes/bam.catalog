@@ -98,6 +98,12 @@ public sealed record DomainEntry
     /// <summary>Whether it's in use: one of <see cref="DomainStatuses"/>.</summary>
     public string Status { get; init; } = string.Empty;
 
+    /// <summary>The organization the domain belongs to, by name (e.g. "Three Headz"), if it isn't ours.</summary>
+    public string? Organization { get; init; }
+
+    /// <summary>The brand the public knows the domain by (e.g. "Lumberjack"), if any.</summary>
+    public string? Brand { get; init; }
+
     /// <summary>The handle of the product it presents, if any.</summary>
     public string? Product { get; init; }
 
@@ -151,7 +157,7 @@ public static class DomainStatuses
     /// <summary>Built or planned, set aside for now.</summary>
     public const string Parked = "parked";
 
-    /// <summary>Held for someone, such as a pilot customer.</summary>
+    /// <summary>Held for later use.</summary>
     public const string Reserved = "reserved";
 
     /// <summary>Held, with no plan yet.</summary>

@@ -19,10 +19,10 @@
     { "handle": "essential", "name": "Essential", "skus": [ "whoiam-seat", "lumberjack-1gb-workstation" ] }
   ],
   "domains": [
-    { "name": "threeheadz.com", "roles": [ "organization", "product" ], "mainRole": "organization", "status": "live", "pages": [ "retail", "construction", "legal", "energy", "manufacturing", "healthcare" ] },
+    { "name": "threeheadz.com", "roles": [ "organization", "product" ], "mainRole": "organization", "status": "live", "organization": "Three Headz", "pages": [ "retail", "construction", "legal", "energy", "manufacturing", "healthcare" ] },
     { "name": "whoiam.is", "roles": [ "application", "product" ], "mainRole": "product", "status": "live", "product": "whoiam", "application": "identity" },
-    { "name": "lumberjack.live", "roles": [ "product" ], "mainRole": "product", "status": "live", "product": "lumberjack" },
+    { "name": "lumberjack.live", "roles": [ "product" ], "mainRole": "product", "status": "live", "brand": "Lumberjack", "product": "lumberjack" },
     { "name": "keymoji.org", "roles": [ "feature" ], "mainRole": "feature", "status": "parked" },
-    { "name": "geminisunshine.com", "roles": [ "unused" ], "mainRole": "unused", "status": "reserved" },
+    { "name": "example.org", "roles": [ "unused" ], "mainRole": "unused", "status": "reserved" },
   ]
 }

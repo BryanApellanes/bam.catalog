@@ -37,9 +37,9 @@ public sealed class HostNames
     /// <param name="productDomain">The product's domain.</param>
     /// <param name="level">The level.</param>
     /// <returns>The host name.</returns>
-    /// <exception cref="ArgumentException">The label isn't valid or is reserved, the domain isn't a lower-case domain name, or the level isn't defined.</exception>
+    /// <exception cref="ArgumentException">The label isn't valid or is reserved for organizations (<see cref="HostLabel.IsReservedForOrganizations"/>), the domain isn't a lower-case domain name, or the level isn't defined.</exception>
     public string ForOrganization(HostLabel organization, string productDomain, CatalogLevel level) =>
-        Under(organization, nameof(organization), productDomain, nameof(productDomain), level);
+        Under(organization, nameof(organization), organization.IsReservedForOrganizations, productDomain, nameof(productDomain), level);
 
     /// <summary>An application's host on a domain the customer owns, e.g. <c>id.starbucks.com</c>.</summary>
     /// <param name="application">The application's label.</param>
@@ -48,7 +48,7 @@ public sealed class HostNames
     /// <returns>The host name.</returns>
     /// <exception cref="ArgumentException">The label isn't valid or is reserved, the domain isn't a lower-case domain name, or the level isn't defined.</exception>
     public string ForCustomerDomain(HostLabel application, string customerDomain, CatalogLevel level) =>
-        Under(application, nameof(application), customerDomain, nameof(customerDomain), level);
+        Under(application, nameof(application), application.IsReserved, customerDomain, nameof(customerDomain), level);
 
     /// <summary>Whether <paramref name="text"/> is a lower-case domain name of two or more labels, such as <c>whoiam.is</c>.</summary>
     /// <param name="text">The text.</param>
@@ -68,13 +68,13 @@ public sealed class HostNames
         return labels[^1].All(c => c is >= 'a' and <= 'z');
     }
 
-    private static string Under(HostLabel label, string labelName, string domain, string domainName, CatalogLevel level)
+    private static string Under(HostLabel label, string labelName, bool reserved, string domain, string domainName, CatalogLevel level)
     {
         if (!label.IsValid)
         {
             throw new ArgumentException("The label is default(HostLabel); parse one first.", labelName);
         }
-        if (label.IsReserved)
+        if (reserved)
         {
             throw new ArgumentException($"'{label}' is a reserved name.", labelName);
         }

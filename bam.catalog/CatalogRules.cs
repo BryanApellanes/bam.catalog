@@ -3,7 +3,8 @@ namespace Bam.Catalog;
 /// <summary>
 /// Checks a <see cref="CatalogDocument"/>: every handle is a <see cref="HostLabel"/> and appears once in its kind, no
 /// application takes a reserved name or a domain's page, every link names an entry that exists, and each value is in
-/// its allowed form (threeheadz-tracker#94).
+/// its allowed form (threeheadz-tracker#94). A null list, entry or list value is a finding too, so a document that
+/// passes holds none.
 /// </summary>
 public sealed class CatalogRules
 {
@@ -14,11 +15,11 @@ public sealed class CatalogRules
     {
         ArgumentNullException.ThrowIfNull(document);
         List<CatalogFinding> findings = new List<CatalogFinding>();
-        List<ApplicationEntry> applications = NonNull(document.Applications);
-        List<ProductEntry> products = NonNull(document.Products);
-        List<SkuEntry> skus = NonNull(document.Skus);
-        List<BundleEntry> bundles = NonNull(document.Bundles);
-        List<DomainEntry> domains = NonNull(document.Domains);
+        List<ApplicationEntry> applications = Entries(document.Applications, "applications", "application", findings);
+        List<ProductEntry> products = Entries(document.Products, "products", "product", findings);
+        List<SkuEntry> skus = Entries(document.Skus, "skus", "sku", findings);
+        List<BundleEntry> bundles = Entries(document.Bundles, "bundles", "bundle", findings);
+        List<DomainEntry> domains = Entries(document.Domains, "domains", "domain", findings);
 
         HashSet<string> applicationHandles = Handles(applications.Select(entry => entry.Handle), "application", findings);
         HashSet<string> productHandles = Handles(products.Select(entry => entry.Handle), "product", findings);
@@ -44,7 +45,7 @@ public sealed class CatalogRules
         {
             string subject = Subject("product", product.Handle);
             RequireName(product.Name, subject, findings);
-            List<string> uses = NonNull(product.Applications);
+            List<string> uses = Values(product.Applications, "applications", subject, findings);
             if (uses.Count == 0)
             {
                 findings.Add(new CatalogFinding(CatalogFindingKind.Missing, subject, "It runs on no application."));
@@ -75,7 +76,7 @@ public sealed class CatalogRules
         {
             string subject = Subject("bundle", bundle.Handle);
             RequireName(bundle.Name, subject, findings);
-            List<string> contents = NonNull(bundle.Skus);
+            List<string> contents = Values(bundle.Skus, "skus", subject, findings);
             if (contents.Count == 0)
             {
                 findings.Add(new CatalogFinding(CatalogFindingKind.Missing, subject, "It holds no SKU."));
@@ -99,7 +100,7 @@ public sealed class CatalogRules
             {
                 findings.Add(new CatalogFinding(CatalogFindingKind.Duplicate, subject, "It appears more than once."));
             }
-            List<string> roles = NonNull(domain.Roles);
+            List<string> roles = Values(domain.Roles, "roles", subject, findings);
             if (roles.Count == 0)
             {
                 findings.Add(new CatalogFinding(CatalogFindingKind.Missing, subject, "It plays no role."));
@@ -124,8 +125,16 @@ public sealed class CatalogRules
             {
                 Link(domain.Application, applicationHandles, "application", subject, findings);
             }
+            if (domain.Organization is not null && string.IsNullOrWhiteSpace(domain.Organization))
+            {
+                findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, "Its organization is blank; leave it out instead."));
+            }
+            if (domain.Brand is not null && string.IsNullOrWhiteSpace(domain.Brand))
+            {
+                findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, "Its brand is blank; leave it out instead."));
+            }
             HashSet<string> seenPages = new HashSet<string>(StringComparer.Ordinal);
-            foreach (string page in NonNull(domain.Pages))
+            foreach (string page in Values(domain.Pages, "pages", subject, findings))
             {
                 if (!HostLabel.TryParse(page, out _))
                 {
@@ -143,7 +152,8 @@ public sealed class CatalogRules
 
     /// <summary>
     /// Every name no organization or brand may register as its host label: our own names
-    /// (<see cref="HostLabel.ReservedNames"/>), every application handle and every domain's pages.
+    /// (<see cref="HostLabel.ReservedNames"/> and <see cref="HostLabel.OrganizationReservedNames"/>), every
+    /// application handle and every domain's pages.
     /// </summary>
     /// <param name="document">The catalog.</param>
     /// <returns>The reserved names.</returns>
@@ -151,9 +161,41 @@ public sealed class CatalogRules
     {
         ArgumentNullException.ThrowIfNull(document);
         HashSet<string> reserved = new HashSet<string>(HostLabel.ReservedNames, StringComparer.Ordinal);
+        reserved.UnionWith(HostLabel.OrganizationReservedNames);
         reserved.UnionWith(NonNull(document.Applications).Select(entry => entry.Handle).Where(handle => !string.IsNullOrEmpty(handle)));
         reserved.UnionWith(NonNull(document.Domains).SelectMany(domain => NonNull(domain.Pages)).Where(page => !string.IsNullOrEmpty(page)));
         return reserved;
+    }
+
+    private static List<T> Entries<T>(List<T>? entries, string listName, string kind, List<CatalogFinding> findings) where T : class
+    {
+        if (entries is null)
+        {
+            findings.Add(new CatalogFinding(CatalogFindingKind.Missing, "catalog", $"The {listName} list is null; leave it out or use []."));
+            return new List<T>();
+        }
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i] is null)
+            {
+                findings.Add(new CatalogFinding(CatalogFindingKind.Missing, $"{kind} #{i + 1}", "It is null."));
+            }
+        }
+        return entries.Where(entry => entry is not null).ToList();
+    }
+
+    private static List<string> Values(List<string>? values, string listName, string subject, List<CatalogFinding> findings)
+    {
+        if (values is null)
+        {
+            findings.Add(new CatalogFinding(CatalogFindingKind.Missing, subject, $"Its {listName} list is null; leave it out or use []."));
+            return new List<string>();
+        }
+        if (values.Any(value => value is null))
+        {
+            findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"Its {listName} list holds a null."));
+        }
+        return values.Where(value => value is not null).ToList();
     }
 
     private static HashSet<string> Handles(IEnumerable<string?> handles, string kind, List<CatalogFinding> findings)
