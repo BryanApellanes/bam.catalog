@@ -189,6 +189,25 @@ public sealed class CatalogRules
     }
 
     /// <summary>
+    /// Lists what a sound catalog leaves to a default, so a forgotten value doesn't pass unnoticed. These never refuse
+    /// the catalog: <see cref="Check"/> and <see cref="FileCatalogSource"/> ignore them. Today that's an application with
+    /// no <c>customerAddresses</c>, which reads as <see cref="CustomerAddressKinds.ProductHost"/> (bamtk#518).
+    /// </summary>
+    /// <param name="document">The catalog.</param>
+    /// <returns>One <see cref="CatalogFindingKind.Defaulted"/> finding per defaulted value, in the order the entries appear.</returns>
+    public List<CatalogFinding> Warnings(CatalogDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        List<CatalogFinding> warnings = new List<CatalogFinding>();
+        foreach (ApplicationEntry application in NonNull(document.Applications).Where(entry => entry.CustomerAddresses is null))
+        {
+            warnings.Add(new CatalogFinding(CatalogFindingKind.Defaulted, Subject("application", application.Handle), $"It has no customerAddresses, so it's read as {CustomerAddressKinds.ProductHost}: its customers get no host of their own. Set it to say which."));
+        }
+
+        return warnings;
+    }
+
+    /// <summary>
     /// Every name no organization or brand may register as its host label: our own names
     /// (<see cref="HostLabel.ReservedNames"/> and <see cref="HostLabel.OrganizationReservedNames"/>), every
     /// application handle and every domain's pages.

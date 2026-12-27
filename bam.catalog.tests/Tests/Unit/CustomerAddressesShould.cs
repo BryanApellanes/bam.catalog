@@ -133,6 +133,30 @@ public class CustomerAddressesShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void WarnWithoutRefusingWhenTheValueIsLeftOut()
+    {
+        When.A<CustomerAddressesShould>("checks a catalog where one application leaves customerAddresses out", () => this, _ =>
+        {
+            CatalogDocument document = Sound();
+            document.Applications.Add(new ApplicationEntry { Handle = "agent", Name = "Agent" });
+            CatalogRules rules = new CatalogRules();
+            return new WarningOutcome(
+                rules.Check(document).Select(finding => finding.ToString()).ToList(),
+                rules.Warnings(document).Select(finding => $"{finding.Kind} {finding}").ToList(),
+                rules.Warnings(Sound()).Count);
+        })
+        .TheTest
+        .ShouldPass<WarningOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"leaving it out is no problem ({string.Join(" | ", outcome.Problems)})", outcome.Problems.Count == 0);
+            because.ItsTrue($"but it is a warning that names the default ({string.Join(" | ", outcome.Warnings)})", outcome.Warnings.SequenceEqual(new[] { "Defaulted application agent: It has no customerAddresses, so it's read as product-host: its customers get no host of their own. Set it to say which." }));
+            because.ItsTrue($"and a catalog that sets every value has no warnings ({outcome.SoundWarnings})", outcome.SoundWarnings == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
     private static CatalogDocument Sound() => new CatalogDocument
     {
         Applications = new List<ApplicationEntry>
@@ -157,4 +181,6 @@ public class CustomerAddressesShould : UnitTestMenuContainer
     private sealed record ReadOutcome(string Identity, string Logger, string? AgentWritten, string AgentRead, bool WhoiamHosts, bool LumberjackHosts);
 
     private sealed record NamedHostOutcome(List<string> None, List<string> Parked);
+
+    private sealed record WarningOutcome(List<string> Problems, List<string> Warnings, int SoundWarnings);
 }

@@ -62,8 +62,30 @@ internal sealed record NameMarkEntry(NameMark Mark, string MarkedBy, string? Acc
 /// <param name="OrderKey">The order that claimed it.</param>
 /// <param name="State">Where it stands.</param>
 /// <param name="Marks">Its live marks.</param>
+/// <param name="Undo">The undo holding the name, if any; Reclaim and Unhold clear it.</param>
 /// <param name="UpdatedUtc">When it last changed (when it was held, for a held claim).</param>
-internal sealed record NameClaim(string Name, NameKind Kind, string TenantId, string OrderKey, NameClaimState State, IReadOnlyList<NameMarkEntry> Marks, DateTime UpdatedUtc);
+internal sealed record NameClaim(string Name, NameKind Kind, string TenantId, string OrderKey, NameClaimState State, IReadOnlyList<NameMarkEntry> Marks, NameClaimUndo? Undo, DateTime UpdatedUtc);
+
+// bam.protocol#356 (interface PR pending) replaces this
+/// <summary>How far the undo holding a name has gone.</summary>
+internal enum NameUndoStage
+{
+    /// <summary>Held for the undo; Unhold still gives it back.</summary>
+    Holding,
+
+    /// <summary>The undo began removing; Unhold is refused.</summary>
+    Removing,
+
+    /// <summary>The undo finished; the name stays held, and Reclaim and Release are allowed.</summary>
+    Finished,
+}
+
+// bam.protocol#356 (interface PR pending) replaces this
+/// <summary>The undo holding a name.</summary>
+/// <param name="UndoId">The ledger's undo record id.</param>
+/// <param name="Stage">How far it has gone.</param>
+/// <param name="HeldUtc">When the undo held the name; repeats of the hold leave it alone, and Begin and Finish don't change it.</param>
+internal sealed record NameClaimUndo(string UndoId, NameUndoStage Stage, DateTime HeldUtc);
 
 // bam.protocol#356 (interface PR pending) replaces this
 /// <summary>Why a claim store refused a change.</summary>
@@ -90,17 +112,32 @@ internal enum NameClaimRefusal
     /// <summary>The change needs it held, and it isn't.</summary>
     NotHeld,
 
+    /// <summary>There is no claim on the name.</summary>
+    NotClaimed,
+
     /// <summary>It belongs to another tenant.</summary>
     NotOwner,
 
     /// <summary>It belongs to another order.</summary>
     WrongOrder,
 
+    /// <summary>The name is held by a different undo.</summary>
+    WrongUndo,
+
+    /// <summary>The tenant id isn't a valid one.</summary>
+    InvalidTenantId,
+
     /// <summary>It carries marks that forbid the change.</summary>
     HasMarks,
 
     /// <summary>An undo of its order is unfinished.</summary>
     UndoUnfinished,
+
+    /// <summary>The undo holding the name has started removing, so the name can't be given back.</summary>
+    UndoRemovalStarted,
+
+    /// <summary>The member mark's acceptance wasn't refused, so its mark stays.</summary>
+    AcceptanceNotRefused,
 
     /// <summary>The calling service may not make this change.</summary>
     CallerNotAllowed,
@@ -110,18 +147,6 @@ internal enum NameClaimRefusal
 
     /// <summary>The claim store didn't answer, so the outcome is unknown: repeat the same call, or stop and report. Never assume it failed.</summary>
     Unreachable,
-
-    /// <summary>There is no claim on the name.</summary>
-    NotClaimed,
-
-    /// <summary>The tenant id isn't a valid one.</summary>
-    InvalidTenantId,
-
-    /// <summary>The member mark's acceptance wasn't refused, so its mark stays.</summary>
-    AcceptanceNotRefused,
-
-    /// <summary>The undo holding the name has started removing, so the name can't be given back.</summary>
-    UndoRemovalStarted,
 }
 
 // bam.protocol#356 (interface PR pending) replaces this

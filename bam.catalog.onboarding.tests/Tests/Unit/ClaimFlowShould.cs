@@ -16,7 +16,7 @@ public class ClaimFlowShould : UnitTestMenuContainer
 {
     private static readonly OnboardingOrder Contoso = OnboardingStores.Contoso;
 
-    private static readonly OnboardingOrder ContosoWithBrand = Contoso with { Brands = new[] { new OnboardingBrand { Handle = "seattlesbest", Name = "Seattle's Best", Applications = new[] { "identity" } } } };
+    private static readonly OnboardingOrder ContosoWithBrand = Contoso with { Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "identity" } } } };
 
     [UnitTest]
     public void AdoptOnlyAClaimThisOrderMade()
@@ -33,7 +33,7 @@ public class ClaimFlowShould : UnitTestMenuContainer
             // The crash: the claim landed, the ledger says Started with nothing created, no organization.
             ledger.RecordOrder(new OnboardingOrderRecord(Contoso.Key, Contoso.ContentHash, Contoso.Normalised, "owner", OnboardingUndoState.None));
             ledger.Record(new OnboardingStepRecord(Contoso.Key, "organization", OnboardingStepStatus.Started, Array.Empty<string>(), null, "owner", Contoso.ContentHash));
-            claims.Put(new NameClaim("contoso", NameKind.Organization, "t-crashed", Contoso.Key, NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), DateTime.UtcNow));
+            claims.Put(new NameClaim("contoso", NameKind.Organization, "t-crashed", Contoso.Key, NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
             List<string> resumePlan = run.Plan(Contoso).Steps.First().Changes.ToList();
             OnboardingResult resumed = run.Apply(Contoso, "owner");
             string hostTenant = store.RetrieveAll<HostData>().Single().TenantId;
@@ -47,7 +47,7 @@ public class ClaimFlowShould : UnitTestMenuContainer
 
             // And a claim for the same handle by another order is never adopted.
             OnboardingOrder northwind = Contoso with { OrganizationHandle = "northwind", Name = "Northwind" };
-            claims.Put(new NameClaim("northwind", NameKind.Organization, "t-other", "northwind@test", NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), DateTime.UtcNow));
+            claims.Put(new NameClaim("northwind", NameKind.Organization, "t-other", "northwind@test", NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
             string otherOrder = OnboardingStores.Catch(() => run.Apply(northwind, "owner"));
             return new AdoptOutcome(resumePlan, resumed, claims.Peek("contoso")!.TenantId, hostTenant, answerTenant, profiles.FindOrganizationByHandle("contoso") is not null, notOurs, otherOrder);
         })
@@ -70,7 +70,7 @@ public class ClaimFlowShould : UnitTestMenuContainer
     {
         ObjectDataRepository store = OnboardingStores.Create(nameof(HoldEveryNameEvenWithAPublishedMark));
 
-        When.A<ClaimFlowShould>("applies contoso with seattlesbest, has contoso's certificate approved, then undoes", () => this, _ =>
+        When.A<ClaimFlowShould>("applies contoso with fourthcoffee, has contoso's certificate approved, then undoes", () => this, _ =>
         {
             ProfileManager profiles = new ProfileManager(new EncryptedProfileRepository(store));
             MemoryNameClaims claims = new MemoryNameClaims();
@@ -80,15 +80,15 @@ public class ClaimFlowShould : UnitTestMenuContainer
             claims.MarkLiveAsync("contoso", tenant, NameMark.Published).GetAwaiter().GetResult();
             claims.Calls.Clear();
             OnboardingResult undone = run.Undo(ContosoWithBrand.Key, "owner");
-            return new HoldOutcome(undone, claims.Peek("contoso")!, claims.Peek("seattlesbest")!, claims.Calls.Where(call => call.StartsWith("Hold", StringComparison.Ordinal) || call.StartsWith("Release", StringComparison.Ordinal) || call.StartsWith("Unhold", StringComparison.Ordinal)).ToList());
+            return new HoldOutcome(undone, claims.Peek("contoso")!, claims.Peek("fourthcoffee")!, claims.Calls.Where(call => call.StartsWith("Hold", StringComparison.Ordinal) || call.StartsWith("Release", StringComparison.Ordinal) || call.StartsWith("Unhold", StringComparison.Ordinal)).ToList());
         })
         .TheTest
         .ShouldPass<HoldOutcome>((because, outcome) =>
         {
             because.ItsTrue($"the undo finished ({outcome.Undone.Failure ?? "finished"})", outcome.Undone.Finished);
-            because.ItsTrue($"both names were held, never released or unheld ({string.Join(", ", outcome.Calls)})", outcome.Calls.SequenceEqual(new[] { "Hold seattlesbest", "Hold contoso" }));
+            because.ItsTrue($"both names were held, never released or unheld ({string.Join(", ", outcome.Calls)})", outcome.Calls.SequenceEqual(new[] { "Hold fourthcoffee", "Hold contoso" }));
             because.ItsTrue("contoso is held with its published mark kept", outcome.Organization.State == NameClaimState.Held && outcome.Organization.Marks.Single().Mark == NameMark.Published);
-            because.ItsTrue("seattlesbest, never published, is held too", outcome.Brand.State == NameClaimState.Held && outcome.Brand.Marks.Count == 0);
+            because.ItsTrue("fourthcoffee, never published, is held too", outcome.Brand.State == NameClaimState.Held && outcome.Brand.Marks.Count == 0);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -130,21 +130,21 @@ public class ClaimFlowShould : UnitTestMenuContainer
         {
             ProfileManager profiles = new ProfileManager(new EncryptedProfileRepository(store));
             MemoryNameClaims claims = new MemoryNameClaims();
-            // The acceptance races the undo: it lands during the first check, after seattlesbest was checked.
+            // The acceptance races the undo: it lands during the first check, after fourthcoffee was checked.
             RacingLiveCheck racing = new RacingLiveCheck("invitations", () => claims.MarkLiveAsync("contoso", claims.Peek("contoso")!.TenantId, NameMark.Member, "acceptance-1").GetAwaiter().GetResult());
             OnboardingRun run = OnboardingStores.Run(profiles, store, claims, racing);
             run.Apply(ContosoWithBrand, "owner");
             claims.Calls.Clear();
             string refused = OnboardingStores.Catch(() => run.Undo(ContosoWithBrand.Key, "owner"));
             OnboardingOrderRecord? order = new RepositoryOnboardingLedger(store).FindOrder(ContosoWithBrand.Key);
-            return new RefusedHoldOutcome(refused, claims.Peek("seattlesbest")!.State, claims.Peek("contoso")!, claims.Calls.Where(call => !call.StartsWith("Owner", StringComparison.Ordinal) && !call.StartsWith("MarkLive", StringComparison.Ordinal)).ToList(),
+            return new RefusedHoldOutcome(refused, claims.Peek("fourthcoffee")!.State, claims.Peek("contoso")!, claims.Calls.Where(call => !call.StartsWith("Owner", StringComparison.Ordinal) && !call.StartsWith("MarkLive", StringComparison.Ordinal)).ToList(),
                 order?.UndoState, store.RetrieveAll<HostData>().Count(), store.RetrieveAll<BrandData>().Count(), profiles.FindOrganizationByHandle("contoso") is not null);
         })
         .TheTest
         .ShouldPass<RefusedHoldOutcome>((because, outcome) =>
         {
             because.ItsTrue($"the refused hold stops the undo ({outcome.Refused})", outcome.Refused == "OnboardingRefusedException: Nothing was undone. organization: contoso couldn't be held: it carries a live mark. Every name was given back.");
-            because.ItsTrue($"seattlesbest was held, then given back with Unhold ({string.Join(", ", outcome.Calls)})", outcome.Calls.SequenceEqual(new[] { "Hold seattlesbest", "Hold contoso", "Unhold seattlesbest", "Unhold contoso" }) && outcome.BrandState == NameClaimState.Claimed);
+            because.ItsTrue($"fourthcoffee was held, then given back with Unhold ({string.Join(", ", outcome.Calls)})", outcome.Calls.SequenceEqual(new[] { "Hold fourthcoffee", "Hold contoso", "Unhold fourthcoffee", "Unhold contoso" }) && outcome.BrandState == NameClaimState.Claimed);
             because.ItsTrue("contoso keeps its tenant and its member mark", outcome.Organization.State == NameClaimState.Claimed && outcome.Organization.Marks.Single().Mark == NameMark.Member);
             because.ItsTrue($"the ledger shows no undo under way ({outcome.State})", outcome.State == OnboardingUndoState.None);
             because.ItsTrue("and nothing was removed", outcome.Hosts == 2 && outcome.Brands == 2 && outcome.OrganizationKept);
@@ -168,14 +168,14 @@ public class ClaimFlowShould : UnitTestMenuContainer
             claims.Calls.Clear();
             string refused = OnboardingStores.Catch(() => run.Undo(ContosoWithBrand.Key, "owner"));
             return new SecondCheckOutcome(refused, billing.Calls, claims.Calls.Where(call => call.StartsWith("Hold", StringComparison.Ordinal) || call.StartsWith("Unhold", StringComparison.Ordinal)).ToList(),
-                claims.Peek("contoso")!.State, claims.Peek("seattlesbest")!.State, store.RetrieveAll<HostData>().Count(), profiles.FindOrganizationByHandle("contoso") is not null, billing.LastSubject?.TenantId == claims.Peek("contoso")!.TenantId);
+                claims.Peek("contoso")!.State, claims.Peek("fourthcoffee")!.State, store.RetrieveAll<HostData>().Count(), profiles.FindOrganizationByHandle("contoso") is not null, billing.LastSubject?.TenantId == claims.Peek("contoso")!.TenantId);
         })
         .TheTest
         .ShouldPass<SecondCheckOutcome>((because, outcome) =>
         {
             because.ItsTrue($"the second check refuses ({outcome.Refused})", outcome.Refused == "OnboardingRefusedException: Nothing was undone. billing says the customer is live. Sources asked: billing: live. Every name was given back.");
             because.ItsTrue($"billing was asked twice, about the run's tenant ({outcome.BillingCalls})", outcome.BillingCalls == 2 && outcome.AskedAboutTenant);
-            because.ItsTrue($"every name was held, then given back ({string.Join(", ", outcome.Calls)})", outcome.Calls.SequenceEqual(new[] { "Hold seattlesbest", "Hold contoso", "Unhold seattlesbest", "Unhold contoso" }));
+            because.ItsTrue($"every name was held, then given back ({string.Join(", ", outcome.Calls)})", outcome.Calls.SequenceEqual(new[] { "Hold fourthcoffee", "Hold contoso", "Unhold fourthcoffee", "Unhold contoso" }));
             because.ItsTrue("so both are claimed again", outcome.OrganizationState == NameClaimState.Claimed && outcome.BrandState == NameClaimState.Claimed);
             because.ItsTrue("and nothing was removed", outcome.Hosts == 2 && outcome.OrganizationKept);
         })
@@ -196,11 +196,11 @@ public class ClaimFlowShould : UnitTestMenuContainer
             OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
             run.Apply(ContosoWithBrand, "owner");
             string tenant = claims.Peek("contoso")!.TenantId;
-            claims.HoldAsync("seattlesbest", tenant, ContosoWithBrand.Key, "u1").GetAwaiter().GetResult();
+            claims.HoldAsync("fourthcoffee", tenant, ContosoWithBrand.Key, "u1").GetAwaiter().GetResult();
             claims.HoldAsync("contoso", tenant, ContosoWithBrand.Key, "u1").GetAwaiter().GetResult();
             ledger.RecordOrder(ledger.FindOrder(ContosoWithBrand.Key)! with { UndoState = OnboardingUndoState.Holding, UndoId = "u1" });
             OnboardingResult applied = run.Apply(ContosoWithBrand, "owner");
-            return new CrashOutcome(applied, claims.Peek("contoso")!.State, claims.Peek("seattlesbest")!.State, claims.Peek("contoso")!.TenantId == tenant, ledger.FindOrder(ContosoWithBrand.Key)?.UndoState);
+            return new CrashOutcome(applied, claims.Peek("contoso")!.State, claims.Peek("fourthcoffee")!.State, claims.Peek("contoso")!.TenantId == tenant, ledger.FindOrder(ContosoWithBrand.Key)?.UndoState);
         })
         .TheTest
         .ShouldPass<CrashOutcome>((because, outcome) =>
@@ -233,7 +233,7 @@ public class ClaimFlowShould : UnitTestMenuContainer
             List<string> plan = run.Plan(corrected with { Corrects = "contoso@dev" }).Steps.SelectMany(step => step.Changes).Where(line => line.StartsWith("Take back", StringComparison.Ordinal)).ToList();
             OnboardingResult applied = run.Apply(corrected with { Corrects = "contoso@dev" }, "owner");
             NameClaim organization = claims.Peek("contoso")!;
-            NameClaim brand = claims.Peek("seattlesbest")!;
+            NameClaim brand = claims.Peek("fourthcoffee")!;
             List<string> hostTenants = store.RetrieveAll<HostData>().Select(host => host.TenantId).Distinct().ToList();
             return new ReclaimOutcome(withoutCorrects, plan, applied, oldTenant, organization, brand, hostTenants, profiles.FindOrganizationByHandle("contoso")?.Name);
         })
@@ -256,7 +256,7 @@ public class ClaimFlowShould : UnitTestMenuContainer
     {
         ObjectDataRepository store = OnboardingStores.Create(nameof(MoveAHeldBrandToACorrectedHandleAndNeverTouchAnotherCustomersClaim));
 
-        When.A<ClaimFlowShould>("undoes contoso, applies northwind with seattlesbest correcting contoso@dev, then undoes contoso again", () => this, _ =>
+        When.A<ClaimFlowShould>("undoes contoso, applies northwind with fourthcoffee correcting contoso@dev, then undoes contoso again", () => this, _ =>
         {
             ProfileManager profiles = new ProfileManager(new EncryptedProfileRepository(store));
             MemoryNameClaims claims = new MemoryNameClaims();
@@ -265,22 +265,22 @@ public class ClaimFlowShould : UnitTestMenuContainer
             run.Undo(ContosoWithBrand.Key, "owner");
             OnboardingOrder northwind = ContosoWithBrand with { OrganizationHandle = "northwind", Name = "Northwind", Corrects = "contoso@dev" };
             OnboardingResult applied = run.Apply(northwind, "owner");
-            NameClaim brandAfterMove = claims.Peek("seattlesbest")!;
+            NameClaim brandAfterMove = claims.Peek("fourthcoffee")!;
             claims.Calls.Clear();
             OnboardingResult again = run.Undo(ContosoWithBrand.Key, "owner");
-            OnboardingOrder stranger = ContosoWithBrand with { OrganizationHandle = "litware", Name = "Litware", Brands = new[] { new OnboardingBrand { Handle = "seattlesbest", Name = "Seattle's Best" } } };
+            OnboardingOrder stranger = ContosoWithBrand with { OrganizationHandle = "litware", Name = "Litware", Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee" } } };
             string strangerTakes = OnboardingStores.Catch(() => run.Plan(stranger with { Corrects = "contoso@dev" }));
-            return new MoveOutcome(applied, brandAfterMove, claims.Peek("northwind")!.TenantId, again, claims.Calls.Where(call => !call.StartsWith("Owner", StringComparison.Ordinal)).ToList(), claims.Peek("seattlesbest")!, claims.Peek("contoso")!.State, strangerTakes);
+            return new MoveOutcome(applied, brandAfterMove, claims.Peek("northwind")!.TenantId, again, claims.Calls.Where(call => !call.StartsWith("Owner", StringComparison.Ordinal)).ToList(), claims.Peek("fourthcoffee")!, claims.Peek("contoso")!.State, strangerTakes);
         })
         .TheTest
         .ShouldPass<MoveOutcome>((because, outcome) =>
         {
             because.ItsTrue($"the corrected handle applies ({outcome.Applied.Failure ?? "finished"})", outcome.Applied.Finished);
-            because.ItsTrue("seattlesbest moved to northwind's tenant and order", outcome.BrandAfterMove.TenantId == outcome.NorthwindTenant && outcome.BrandAfterMove.OrderKey == "northwind@dev" && outcome.BrandAfterMove.State == NameClaimState.Claimed);
+            because.ItsTrue("fourthcoffee moved to northwind's tenant and order", outcome.BrandAfterMove.TenantId == outcome.NorthwindTenant && outcome.BrandAfterMove.OrderKey == "northwind@dev" && outcome.BrandAfterMove.State == NameClaimState.Claimed);
             because.ItsTrue($"undoing contoso again does nothing ({string.Join(",", outcome.Again.Done)})", outcome.Again.Finished && outcome.Again.Done.Count == 0);
             because.ItsTrue($"and makes no claim change ({string.Join(", ", outcome.Calls)})", outcome.Calls.Count == 0);
-            because.ItsTrue("seattlesbest stays northwind's and contoso stays held", outcome.BrandNow.OrderKey == "northwind@dev" && outcome.BrandNow.State == NameClaimState.Claimed && outcome.ContosoState == NameClaimState.Held);
-            because.ItsTrue($"a later order can't take northwind's brand, even naming the old order ({outcome.StrangerTakes})", outcome.StrangerTakes == "OnboardingRefusedException: The name seattlesbest is already taken.");
+            because.ItsTrue("fourthcoffee stays northwind's and contoso stays held", outcome.BrandNow.OrderKey == "northwind@dev" && outcome.BrandNow.State == NameClaimState.Claimed && outcome.ContosoState == NameClaimState.Held);
+            because.ItsTrue($"a later order can't take northwind's brand, even naming the old order ({outcome.StrangerTakes})", outcome.StrangerTakes == "OnboardingRefusedException: The name fourthcoffee is already taken.");
         })
         .SoBeHappy()
         .UnlessItFailed();

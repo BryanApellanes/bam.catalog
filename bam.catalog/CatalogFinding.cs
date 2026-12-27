@@ -17,6 +17,9 @@ public enum CatalogFindingKind
 
     /// <summary>An entry links to a handle the catalog doesn't define.</summary>
     UnknownReference,
+
+    /// <summary>A value is left out and its default applies. Only <see cref="CatalogRules.Warnings"/> gives this kind; it never refuses a catalog.</summary>
+    Defaulted,
 }
 
 /// <summary>One problem <see cref="CatalogRules"/> found.</summary>

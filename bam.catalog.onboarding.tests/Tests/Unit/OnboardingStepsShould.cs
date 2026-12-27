@@ -28,7 +28,7 @@ public class OnboardingStepsShould : UnitTestMenuContainer
             profiles.RegisterOrganization(new OrganizationRegistrationData { Handle = "litware", Name = "Litware" });
             profiles.RemoveOrganization("litware");
             MemoryNameClaims claims = new MemoryNameClaims();
-            claims.Put(new NameClaim("northwind", NameKind.Organization, "t-other", "northwind@test", NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), DateTime.UtcNow));
+            claims.Put(new NameClaim("northwind", NameKind.Organization, "t-other", "northwind@test", NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
             OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
             Dictionary<string, string> refusals = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string handle in new[] { "Contoso", "con_toso", "-contoso", "xn--contoso", "www", "id", "logger", "retail", "fabrikam", "northwind", "litware" })
@@ -76,17 +76,17 @@ public class OnboardingStepsShould : UnitTestMenuContainer
     {
         ObjectDataRepository store = OnboardingStores.Create(nameof(SetUpACustomerClaimFirstAndUndoIt));
 
-        When.A<OnboardingStepsShould>("onboards contoso with seattlesbest on the both bundle at dev, applies again, then undoes", () => this, _ =>
+        When.A<OnboardingStepsShould>("onboards contoso with fourthcoffee on the both bundle at dev, applies again, then undoes", () => this, _ =>
         {
             ProfileManager profiles = new ProfileManager(new EncryptedProfileRepository(store));
             MemoryNameClaims claims = new MemoryNameClaims();
             OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
-            OnboardingOrder order = Contoso with { Applications = Array.Empty<string>(), BundleHandle = "both", Brands = new[] { new OnboardingBrand { Handle = "seattlesbest", Name = "Seattle's Best", Applications = new[] { "identity" } } } };
+            OnboardingOrder order = Contoso with { Applications = Array.Empty<string>(), BundleHandle = "both", Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "identity" } } } };
             OnboardingPlan plan = run.Plan(order);
             bool plannedNothingWritten = profiles.FindOrganizationByHandle("contoso") is null && store.RetrieveAll<HostData>().Count() == 0 && claims.Writes == 0;
             OnboardingResult first = run.Apply(order, "owner-account");
             NameClaim organization = claims.Peek("contoso")!;
-            NameClaim brand = claims.Peek("seattlesbest")!;
+            NameClaim brand = claims.Peek("fourthcoffee")!;
             ListingAnswerData? answer = new RepositoryListingAnswers(store).Find(organization.TenantId);
             List<string> hosts = store.RetrieveAll<HostData>().Select(host => $"{host.Host}>{host.ApplicationHandle}>{host.TenantId == organization.TenantId}>{host.Kind}").OrderBy(host => host, StringComparer.Ordinal).ToList();
             List<string> brands = store.RetrieveAll<BrandData>().Select(row => $"{row.Handle}>{row.IsDefault}>{row.TenantId == organization.TenantId}").OrderBy(row => row, StringComparer.Ordinal).ToList();
@@ -106,7 +106,7 @@ public class OnboardingStepsShould : UnitTestMenuContainer
                 profiles.FindOrganizationByHandle("contoso") is null,
                 store.RetrieveAll<HostData>().Count() + store.RetrieveAll<BrandData>().Count() + store.RetrieveAll<ListingAnswerData>().Count(),
                 claims.Peek("contoso")!.State,
-                claims.Peek("seattlesbest")!.State);
+                claims.Peek("fourthcoffee")!.State);
         })
         .TheTest
         .ShouldPass<LifecycleOutcome>((because, outcome) =>
@@ -117,11 +117,11 @@ public class OnboardingStepsShould : UnitTestMenuContainer
                 "Record the listing answer: listed (agreed: email 2026-12-20).",
                 "Register the organization contoso (Contoso).",
                 "Save the default brand contoso (Contoso).",
-                "Claim the brand name seattlesbest for this order's tenant.",
-                "Save the brand seattlesbest (Seattle's Best).",
+                "Claim the brand name fourthcoffee for this order's tenant.",
+                "Save the brand fourthcoffee (Fourth Coffee).",
                 "No host here for digital-operations: its application gives contoso its address.",
                 "Add contoso.dev.whoiam.is for identity.",
-                "Add seattlesbest.dev.whoiam.is for identity.",
+                "Add fourthcoffee.dev.whoiam.is for identity.",
             }));
             because.ItsTrue("and writes nothing", outcome.PlannedNothingWritten);
             because.ItsTrue($"apply ran every step ({string.Join(",", outcome.First.Done)})", outcome.First.Finished && outcome.First.Done.SequenceEqual(new[] { "organization", "brands", "hosts" }));
@@ -129,13 +129,13 @@ public class OnboardingStepsShould : UnitTestMenuContainer
             because.ItsTrue("the brand's claim has the same tenant", outcome.Brand.TenantId == outcome.Organization.TenantId && outcome.Brand.Kind == NameKind.Brand && outcome.Brand.OrderKey == "contoso@dev");
             because.ItsTrue($"the listing answer is stored with who, when and where ({outcome.Answer?.Answer}, {outcome.Answer?.RecordedBy}, {outcome.Answer?.Reference})",
                 outcome.Answer is not null && outcome.Answer.Answer == "Listed" && outcome.Answer.RecordedBy == "owner-account" && outcome.Answer.Reference == "email 2026-12-20" && (DateTime.UtcNow - outcome.Answer.RecordedUtc) < TimeSpan.FromMinutes(5));
-            because.ItsTrue($"hosts are the tenant's, for identity only ({string.Join(" ", outcome.Hosts)})", outcome.Hosts.SequenceEqual(new[] { "contoso.dev.whoiam.is>identity>True>Organization", "seattlesbest.dev.whoiam.is>identity>True>Brand" }));
-            because.ItsTrue($"the default brand and seattlesbest are saved ({string.Join(" ", outcome.Brands)})", outcome.Brands.SequenceEqual(new[] { "contoso>True>True", "seattlesbest>False>True" }));
+            because.ItsTrue($"hosts are the tenant's, for identity only ({string.Join(" ", outcome.Hosts)})", outcome.Hosts.SequenceEqual(new[] { "contoso.dev.whoiam.is>identity>True>Organization", "fourthcoffee.dev.whoiam.is>identity>True>Brand" }));
+            because.ItsTrue($"the default brand and fourthcoffee are saved ({string.Join(" ", outcome.Brands)})", outcome.Brands.SequenceEqual(new[] { "contoso>True>True", "fourthcoffee>False>True" }));
             because.ItsTrue($"a second apply changes nothing ({outcome.Second.Skipped.Count})", outcome.Second.Finished && outcome.Second.Done.Count == 0 && outcome.Second.Skipped.Count == 3);
             because.ItsTrue($"undo took back hosts, brands, then the organization ({string.Join(",", outcome.Undo.Done)})", outcome.Undo.Finished && outcome.Undo.Done.SequenceEqual(new[] { "hosts", "brands", "organization" }));
             because.ItsTrue("so nothing the run made is left", outcome.OrganizationGone && outcome.RowsLeft == 0);
             because.ItsTrue($"and both names are held for this customer, as undo says ({string.Join(" | ", outcome.Undo.Notes)})", outcome.OrganizationState == NameClaimState.Held && outcome.BrandState == NameClaimState.Held
-                && outcome.Undo.Notes.Contains("seattlesbest: held for this customer.") && outcome.Undo.Notes.Contains("contoso: held for this customer."));
+                && outcome.Undo.Notes.Contains("fourthcoffee: held for this customer.") && outcome.Undo.Notes.Contains("contoso: held for this customer."));
         })
         .SoBeHappy()
         .UnlessItFailed();

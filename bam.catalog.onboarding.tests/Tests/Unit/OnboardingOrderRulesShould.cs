@@ -120,7 +120,7 @@ public class OnboardingOrderRulesShould : UnitTestMenuContainer
             OnboardingRun run = new OnboardingRun(new IOnboardingStep[] { step }, ledger);
             OnboardingOrder order = Contoso with
             {
-                Brands = new[] { new OnboardingBrand { Handle = "seattlesbest", Name = "Seattle's Best", Applications = new[] { "identity" } } },
+                Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "identity" } } },
                 CustomerDomains = new[] { new OnboardingCustomerDomain("id.contoso.com", "identity") },
                 AdministratorEmail = "admin@contoso.example",
                 Corrects = "contoso@dev",
@@ -136,7 +136,7 @@ public class OnboardingOrderRulesShould : UnitTestMenuContainer
         {
             because.ItsTrue("the undo ran from the key", outcome.Undone.Finished && outcome.Undone.Done.SequenceEqual(new[] { "capture" }));
             because.ItsTrue("the step got the order rebuilt from the ledger, contents intact", outcome.Seen is not null && outcome.Seen.Normalised == outcome.Expected.Normalised
-                && outcome.Seen.Brands.Single().Name == "Seattle's Best" && outcome.Seen.CustomerDomains.Single().Host == "id.contoso.com" && outcome.Seen.ListingReference == "email 2026-12-20");
+                && outcome.Seen.Brands.Single().Name == "Fourth Coffee" && outcome.Seen.CustomerDomains.Single().Host == "id.contoso.com" && outcome.Seen.ListingReference == "email 2026-12-20");
             because.ItsTrue("without the administrator's address or the correction, which aren't contents", outcome.Seen is not null && outcome.Seen.AdministratorEmail is null && outcome.Seen.Corrects is null);
             because.ItsTrue($"an unknown key is refused ({outcome.Unknown})", outcome.Unknown == "OnboardingRefusedException: Nothing has been applied for nobody@dev.");
             because.ItsTrue($"and the ledger records the undo as finished ({outcome.State})", outcome.State == OnboardingUndoState.Undone);

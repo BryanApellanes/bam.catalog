@@ -22,7 +22,7 @@ public sealed record OnboardingOrder
     /// <summary>The default brand's display name; the organization's name when left out.</summary>
     public string? Brand { get; init; }
 
-    /// <summary>The organization's other brands, each with the applications it wants a host for (seattlesbest.whoiam.is).</summary>
+    /// <summary>The organization's other brands, each with the applications it wants a host for (fourthcoffee.whoiam.is).</summary>
     public IReadOnlyList<OnboardingBrand> Brands { get; init; } = Array.Empty<OnboardingBrand>();
 
     /// <summary>

@@ -257,6 +257,7 @@ internal static class NameClaimSteps
         NameClaimRefusal.NotHeld => "it isn't held",
         NameClaimRefusal.NotOwner => "it belongs to another tenant",
         NameClaimRefusal.WrongOrder => "it belongs to another order",
+        NameClaimRefusal.WrongUndo => "another undo holds it",
         NameClaimRefusal.HasMarks => "it carries a live mark",
         NameClaimRefusal.UndoUnfinished => "an undo is unfinished",
         NameClaimRefusal.CallerNotAllowed => "this service may not change it",
@@ -272,7 +273,8 @@ internal static class NameClaimSteps
     /// <summary>A new opaque tenant id, never derived from the name.</summary>
     public static string NewTenantId() => Guid.NewGuid().ToString("N");
 
-    private static string Since(NameClaim claim) => claim.UpdatedUtc.ToString("yyyy-MM-dd HH:mm") + " UTC";
+    // "Held since" is when the undo held the name: Begin and Finish change the row afterwards, so UpdatedUtc isn't it (bam.protocol#361 round 2).
+    private static string Since(NameClaim claim) => (claim.Undo?.HeldUtc ?? claim.UpdatedUtc).ToString("yyyy-MM-dd HH:mm") + " UTC";
 
     // The steps are synchronous; the claim store's contract is async (bam.protocol#356).
     private static T Run<T>(Func<Task<T>> call) => call().GetAwaiter().GetResult();

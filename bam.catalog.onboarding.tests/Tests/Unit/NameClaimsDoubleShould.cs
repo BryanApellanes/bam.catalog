@@ -200,7 +200,7 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
             because.ItsTrue($"an undo finishes only after it began removing ({outcome.FinishBeforeBegin})", outcome.FinishBeforeBegin == "Refused UndoUnfinished");
             because.ItsTrue($"while holding, reclaim and release wait for the undo ({outcome.ReclaimWhileHolding}, {outcome.ReleaseWhileHolding})", outcome.ReclaimWhileHolding == "Refused UndoUnfinished" && outcome.ReleaseWhileHolding == "Refused UndoUnfinished");
             because.ItsTrue($"begin applies, and again is idempotent ({outcome.Begin}, {outcome.BeginAgain})", outcome.Begin == "Applied Held 0" && outcome.BeginAgain == "Applied Held 0");
-            because.ItsTrue($"another undo can't begin it ({outcome.BeginOtherUndo})", outcome.BeginOtherUndo == "Refused WrongOrder");
+            because.ItsTrue($"another undo can't begin it ({outcome.BeginOtherUndo})", outcome.BeginOtherUndo == "Refused WrongUndo");
             because.ItsTrue($"unhold after begin removal is refused ({outcome.UnholdAfterBegin})", outcome.UnholdAfterBegin == "Refused UndoRemovalStarted");
             because.ItsTrue($"the same undo holding again is idempotent ({outcome.HoldAgain})", outcome.HoldAgain == "Applied Held 0");
             because.ItsTrue($"release and reclaim before finish are refused ({outcome.ReclaimBeforeFinish}, {outcome.ReleaseBeforeFinish})", outcome.ReclaimBeforeFinish == "Refused UndoUnfinished" && outcome.ReleaseBeforeFinish == "Refused UndoUnfinished");
@@ -219,7 +219,7 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
         {
             MemoryNameClaims claims = new MemoryNameClaims();
             claims.ClaimAsync("contoso", NameKind.Organization, "t1", "contoso@dev").GetAwaiter().GetResult();
-            claims.Put(new NameClaim("oldname", NameKind.Organization, "t0", "oldname@dev", NameClaimState.Retired, Array.Empty<NameMarkEntry>(), DateTime.UtcNow));
+            claims.Put(new NameClaim("oldname", NameKind.Organization, "t0", "oldname@dev", NameClaimState.Retired, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
             string again = Describe(claims.ClaimAsync("contoso", NameKind.Organization, "t1", "contoso@dev").GetAwaiter().GetResult());
             string badTenant = Describe(claims.ClaimAsync("fabrikam", NameKind.Organization, " ", "fabrikam@dev").GetAwaiter().GetResult());
             return new OwnerRulesOutcome(
@@ -246,12 +246,97 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
         _ => "unknown",
     };
 
+    [UnitTest]
+    public void CarryTheUndoOnTheClaimAndRefuseAnotherUndo()
+    {
+        When.A<NameClaimsDoubleShould>("holds, begins and finishes one undo, tries each step with another undo id, then reclaims (bam.protocol#361 round 1)", () => this, _ =>
+        {
+            MemoryNameClaims claims = new MemoryNameClaims();
+            claims.ClaimAsync("contoso", NameKind.Organization, "t1", "contoso@dev").GetAwaiter().GetResult();
+            string claimed = Stage(claims.Peek("contoso"));
+            claims.HoldAsync("contoso", "t1", "contoso@dev", "u1").GetAwaiter().GetResult();
+            string holding = Stage(claims.Peek("contoso"));
+            string holdOther = Describe(claims.HoldAsync("contoso", "t1", "contoso@dev", "u2").GetAwaiter().GetResult());
+            claims.BeginUndoRemovalAsync("contoso", "u1").GetAwaiter().GetResult();
+            string removing = Stage(claims.Peek("contoso"));
+            string finishOther = Describe(claims.FinishUndoAsync("contoso", "u2").GetAwaiter().GetResult());
+            claims.FinishUndoAsync("contoso", "u1").GetAwaiter().GetResult();
+            string finished = Stage(claims.Peek("contoso"));
+            claims.ReclaimAsync("contoso", "contoso@dev", "t2", "contoso@dev").GetAwaiter().GetResult();
+            string reclaimed = Stage(claims.Peek("contoso"));
+            return new UndoRecordOutcome(claimed, holding, holdOther, removing, finishOther, finished, reclaimed);
+        })
+        .TheTest
+        .ShouldPass<UndoRecordOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"a fresh claim has no undo ({outcome.Claimed})", outcome.Claimed == "Claimed none");
+            because.ItsTrue($"holding records the undo id and stage ({outcome.Holding})", outcome.Holding == "Held u1 Holding");
+            because.ItsTrue($"another undo can't hold it ({outcome.HoldOther})", outcome.HoldOther == "Refused WrongUndo");
+            because.ItsTrue($"beginning removal moves the stage on ({outcome.Removing})", outcome.Removing == "Held u1 Removing");
+            because.ItsTrue($"another undo can't finish it ({outcome.FinishOther})", outcome.FinishOther == "Refused WrongUndo");
+            because.ItsTrue($"a finished undo leaves the name held ({outcome.Finished})", outcome.Finished == "Held u1 Finished");
+            because.ItsTrue($"and reclaiming clears the undo ({outcome.Reclaimed})", outcome.Reclaimed == "Claimed none");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void FollowTheRoundTwoRules()
+    {
+        When.A<NameClaimsDoubleShould>("releases a retired row, reuses tenant ids, and repeats a hold after begin and finish (bam.protocol#361 round 2)", () => this, _ =>
+        {
+            MemoryNameClaims claims = new MemoryNameClaims();
+            claims.Put(new NameClaim("oldname", NameKind.Organization, "t0", "oldname@dev", NameClaimState.Retired, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
+            string releaseRetired = Describe(claims.ReleaseAsync("oldname", "t0", "oldname@dev").GetAwaiter().GetResult());
+            string holdRetired = Describe(claims.HoldAsync("oldname", "t0", "oldname@dev", "u0").GetAwaiter().GetResult());
+
+            claims.ClaimAsync("contoso", NameKind.Organization, "t1", "contoso@dev").GetAwaiter().GetResult();
+            string brandSharesTenant = Describe(claims.ClaimAsync("contoso-coffee", NameKind.Brand, "t1", "contoso@dev").GetAwaiter().GetResult());
+            string otherOrganizationSameTenant = Describe(claims.ClaimAsync("fabrikam", NameKind.Organization, "t1", "fabrikam@dev").GetAwaiter().GetResult());
+
+            claims.ClaimAsync("northwind", NameKind.Organization, "t2", "northwind@dev").GetAwaiter().GetResult();
+            claims.ReleaseAsync("northwind", "t2", "northwind@dev").GetAwaiter().GetResult();
+            string claimAfterRelease = Describe(claims.ClaimAsync("northwind", NameKind.Organization, "t2", "northwind@dev").GetAwaiter().GetResult());
+            string claimAfterReleaseNewTenant = Describe(claims.ClaimAsync("northwind", NameKind.Organization, "t3", "northwind@dev").GetAwaiter().GetResult());
+
+            claims.HoldAsync("contoso", "t1", "contoso@dev", "u1").GetAwaiter().GetResult();
+            DateTime heldUtc = claims.Peek("contoso")!.Undo!.HeldUtc;
+            Thread.Sleep(20);
+            claims.HoldAsync("contoso", "t1", "contoso@dev", "u1").GetAwaiter().GetResult();
+            claims.BeginUndoRemovalAsync("contoso", "u1").GetAwaiter().GetResult();
+            claims.FinishUndoAsync("contoso", "u1").GetAwaiter().GetResult();
+            NameClaim finished = claims.Peek("contoso")!;
+            string reclaimToSpentTenant = Describe(claims.ReclaimAsync("contoso", "contoso@dev", "t2", "contoso@dev").GetAwaiter().GetResult());
+            return new RoundTwoOutcome(releaseRetired, holdRetired, brandSharesTenant, otherOrganizationSameTenant, claimAfterRelease, claimAfterReleaseNewTenant, finished.Undo!.HeldUtc == heldUtc, finished.UpdatedUtc > heldUtc, reclaimToSpentTenant);
+        })
+        .TheTest
+        .ShouldPass<RoundTwoOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"every write on a retired row says Retired ({outcome.ReleaseRetired}, {outcome.HoldRetired})", outcome.ReleaseRetired == "Refused Retired" && outcome.HoldRetired == "Refused Retired");
+            because.ItsTrue($"an organization's brand shares its tenant id ({outcome.BrandSharesTenant})", outcome.BrandSharesTenant == "Applied Claimed 0");
+            because.ItsTrue($"another organization can't use it ({outcome.OtherOrganizationSameTenant})", outcome.OtherOrganizationSameTenant == "Refused InvalidTenantId");
+            because.ItsTrue($"a claim after a release isn't a repeat, so the old id is refused ({outcome.ClaimAfterRelease})", outcome.ClaimAfterRelease == "Refused InvalidTenantId");
+            because.ItsTrue($"but a new id claims it ({outcome.ClaimAfterReleaseNewTenant})", outcome.ClaimAfterReleaseNewTenant == "Applied Claimed 0");
+            because.ItsTrue("the hold time survives a repeated hold, begin and finish, though the row changed", outcome.HeldUtcKept && outcome.RowChangedAfterHold);
+            because.ItsTrue($"and a reclaim can't take a spent id ({outcome.ReclaimToSpentTenant})", outcome.ReclaimToSpentTenant == "Refused InvalidTenantId");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static string Stage(NameClaim? claim) => claim is null ? "missing" : claim.Undo is null ? $"{claim.State} none" : $"{claim.State} {claim.Undo.UndoId} {claim.Undo.Stage}";
+
     private static string Describe(NameClaimResult result) => result switch
     {
         NameClaimResult.Applied applied when applied.IsApplied => $"Applied {applied.Claim.State} {applied.Claim.Marks.Count}",
         NameClaimResult.Refused refused when !refused.IsApplied => $"Refused {refused.Reason}",
         _ => "unknown",
     };
+
+    private sealed record RoundTwoOutcome(string ReleaseRetired, string HoldRetired, string BrandSharesTenant, string OtherOrganizationSameTenant, string ClaimAfterRelease, string ClaimAfterReleaseNewTenant, bool HeldUtcKept, bool RowChangedAfterHold, string ReclaimToSpentTenant);
+
+    private sealed record UndoRecordOutcome(string Claimed, string Holding, string HoldOther, string Removing, string FinishOther, string Finished, string Reclaimed);
 
     private sealed record HoldRulesOutcome(string WrongTenant, string WrongOrder, string MemberMark, string Published, string Again, string MarkWhileHeld);
 

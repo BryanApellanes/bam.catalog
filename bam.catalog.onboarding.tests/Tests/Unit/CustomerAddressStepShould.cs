@@ -81,22 +81,22 @@ public class CustomerAddressStepShould : UnitTestMenuContainer
     {
         ObjectDataRepository store = OnboardingStores.Create(nameof(RefuseABrandHostTheCatalogCantGive));
 
-        When.A<CustomerAddressStepShould>("plans contoso with Seattle's Best asking for a host on logger, on digital-operations, and on an unknown application", () => this, _ =>
+        When.A<CustomerAddressStepShould>("plans contoso with Fourth Coffee asking for a host on logger, on digital-operations, and on an unknown application", () => this, _ =>
         {
             OnboardingRun run = OnboardingStores.Run(new ProfileManager(new EncryptedProfileRepository(store)), store, new MemoryNameClaims());
-            string logger = OnboardingStores.Catch(() => run.Plan(Contoso with { Brands = new[] { new OnboardingBrand { Handle = "seattlesbest", Name = "Seattle's Best", Applications = new[] { "logger" } } } }));
-            string platform = OnboardingStores.Catch(() => run.Plan(Contoso with { Brands = new[] { new OnboardingBrand { Handle = "seattlesbest", Name = "Seattle's Best", Applications = new[] { "digital-operations" } } } }));
-            string unknown = OnboardingStores.Catch(() => run.Plan(Contoso with { Brands = new[] { new OnboardingBrand { Handle = "seattlesbest", Name = "Seattle's Best", Applications = new[] { "nothing" } } } }));
-            string unlistedLogger = OnboardingStores.Catch(() => run.Plan(Contoso with { Listing = OnboardingListing.Unlisted, Brands = new[] { new OnboardingBrand { Handle = "seattlesbest", Name = "Seattle's Best", Applications = new[] { "logger" } } } }));
+            string logger = OnboardingStores.Catch(() => run.Plan(Contoso with { Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "logger" } } } }));
+            string platform = OnboardingStores.Catch(() => run.Plan(Contoso with { Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "digital-operations" } } } }));
+            string unknown = OnboardingStores.Catch(() => run.Plan(Contoso with { Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "nothing" } } } }));
+            string unlistedLogger = OnboardingStores.Catch(() => run.Plan(Contoso with { Listing = OnboardingListing.Unlisted, Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "logger" } } } }));
             string badHandle = OnboardingStores.Catch(() => run.Plan(Contoso with { Brands = new[] { new OnboardingBrand { Handle = "North_Wind", Name = "x" } } }));
             return new BrandRefusalOutcome(logger, platform, unknown, unlistedLogger, badHandle);
         })
         .TheTest
         .ShouldPass<BrandRefusalOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"a host on a product-host application is refused in the design's words ({outcome.Logger})", outcome.Logger == "OnboardingRefusedException: Seattle's Best asks for a host on logger, whose customers use lumberjack.live.");
-            because.ItsTrue($"so is one on an application application ({outcome.Platform})", outcome.Platform == "OnboardingRefusedException: Seattle's Best asks for a host on digital-operations, whose application gives its customers their addresses.");
-            because.ItsTrue($"and on an unknown application ({outcome.Unknown})", outcome.Unknown == "OnboardingRefusedException: The brand seattlesbest names the application nothing, which the catalog doesn't have.");
+            because.ItsTrue($"a host on a product-host application is refused in the design's words ({outcome.Logger})", outcome.Logger == "OnboardingRefusedException: Fourth Coffee asks for a host on logger, whose customers use lumberjack.live.");
+            because.ItsTrue($"so is one on an application application ({outcome.Platform})", outcome.Platform == "OnboardingRefusedException: Fourth Coffee asks for a host on digital-operations, whose application gives its customers their addresses.");
+            because.ItsTrue($"and on an unknown application ({outcome.Unknown})", outcome.Unknown == "OnboardingRefusedException: The brand fourthcoffee names the application nothing, which the catalog doesn't have.");
             because.ItsTrue($"the catalog can't give it whether listed or not ({outcome.UnlistedLogger})", outcome.UnlistedLogger == outcome.Logger);
             because.ItsTrue($"a brand handle that isn't a host label is refused ({outcome.BadHandle})", outcome.BadHandle == "OnboardingRefusedException: The handle 'North_Wind' can't be part of a host name.");
         })
@@ -201,7 +201,7 @@ public class CustomerAddressStepShould : UnitTestMenuContainer
         When.A<CustomerAddressStepShould>("previews listed contoso's hosts when its claim exists but no answer was stored, then with one", () => this, _ =>
         {
             MemoryNameClaims claims = new MemoryNameClaims();
-            claims.Put(new NameClaim("contoso", NameKind.Organization, "t-contoso", Contoso.Key, NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), DateTime.UtcNow));
+            claims.Put(new NameClaim("contoso", NameKind.Organization, "t-contoso", Contoso.Key, NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
             RepositoryListingAnswers answers = new RepositoryListingAnswers(store);
             HostStep step = new HostStep(new FixedCatalogSource(), new RepositoryHostStore(store, answers), new HostNames(), claims, answers, new RepositoryDomainProofs(store));
             List<string> missing = step.Preview(Contoso, false).ToList();
