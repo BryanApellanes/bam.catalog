@@ -19,4 +19,15 @@ public sealed record OnboardingResult(IReadOnlyList<string> Done, IReadOnlyList<
 {
     /// <summary>True when every step finished.</summary>
     public bool Finished => FailedStep is null;
+
+    /// <summary>
+    /// What else the run has to say: for an undo, every live source it asked and its answer ("not connected at this
+    /// level" reads differently from "didn't answer"), and each name it left held for the customer.
+    /// </summary>
+    public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
 }
+
+/// <summary>What the ledger holds for one order.</summary>
+/// <param name="Order">The stored order, its hash, actor and undo state; null when nothing was applied.</param>
+/// <param name="Steps">Each step's record, in step order.</param>
+public sealed record OnboardingStatus(OnboardingOrderRecord? Order, IReadOnlyList<OnboardingStepRecord> Steps);

@@ -41,6 +41,38 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
     public IReadOnlyList<OnboardingStepRecord> Find(string orderKey) =>
         Rows(orderKey).Select(ToRecord).ToList();
 
+    /// <inheritdoc />
+    public void RecordOrder(OnboardingOrderRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        OnboardingOrderData? existing = OrderRows(record.OrderKey).FirstOrDefault();
+        if (existing is null)
+        {
+            if (_repository.Create(new OnboardingOrderData { OrderKey = record.OrderKey, ContentHash = record.ContentHash, NormalisedOrder = record.NormalisedOrder, Actor = record.Actor, UndoState = record.UndoState.ToString() }) is null)
+            {
+                throw new InvalidOperationException($"The store refused the order {record.OrderKey}: {_repository.LastException?.Message ?? "no reason given"}");
+            }
+            return;
+        }
+        existing.ContentHash = record.ContentHash;
+        existing.NormalisedOrder = record.NormalisedOrder;
+        existing.Actor = record.Actor;
+        existing.UndoState = record.UndoState.ToString();
+        _repository.Update(existing);
+    }
+
+    /// <inheritdoc />
+    public OnboardingOrderRecord? FindOrder(string orderKey)
+    {
+        OnboardingOrderData? row = OrderRows(orderKey).FirstOrDefault();
+        return row is null
+            ? null
+            : new OnboardingOrderRecord(row.OrderKey, row.ContentHash ?? string.Empty, row.NormalisedOrder ?? string.Empty, row.Actor ?? string.Empty, Enum.TryParse(row.UndoState, out OnboardingUndoState state) ? state : OnboardingUndoState.None);
+    }
+
+    private IEnumerable<OnboardingOrderData> OrderRows(string orderKey) =>
+        _repository.Query<OnboardingOrderData>((Func<OnboardingOrderData, bool>)(row => row.OrderKey == orderKey));
+
     private IEnumerable<OnboardingStepData> Rows(string orderKey) =>
         _repository.Query<OnboardingStepData>((Func<OnboardingStepData, bool>)(row => row.OrderKey == orderKey));
 

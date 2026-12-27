@@ -22,6 +22,30 @@ public enum OnboardingStepStatus
 /// <param name="Status">Where the step stands.</param>
 /// <param name="Created">What the step created.</param>
 /// <param name="Failure">Why it failed, when it did.</param>
-/// <param name="Actor">Who ran it: the signed-in owner's handle.</param>
+/// <param name="Actor">Who ran it: the owner's account id.</param>
 /// <param name="ContentHash">The order's <see cref="OnboardingOrder.ContentHash"/> when it ran.</param>
 public sealed record OnboardingStepRecord(string OrderKey, string Step, OnboardingStepStatus Status, IReadOnlyList<string> Created, string? Failure, string Actor, string ContentHash);
+
+/// <summary>Where an undo of an order stands. The ledger records each change before it happens.</summary>
+public enum OnboardingUndoState
+{
+    /// <summary>No undo is under way.</summary>
+    None,
+
+    /// <summary>Undo is holding names and checking again; nothing is removed yet, so a refusal gives the names back.</summary>
+    Holding,
+
+    /// <summary>Undo has started removing; from here the names stay held and only undo may continue.</summary>
+    Removing,
+
+    /// <summary>Undo finished. A corrected order for the same key may be applied.</summary>
+    Undone,
+}
+
+/// <summary>The order the ledger keeps for a key, so undo needs only the key.</summary>
+/// <param name="OrderKey">The order's key.</param>
+/// <param name="ContentHash">The order's <see cref="OnboardingOrder.ContentHash"/>.</param>
+/// <param name="NormalisedOrder">The order's <see cref="OnboardingOrder.Normalised"/> text.</param>
+/// <param name="Actor">Who last applied or undid it: the owner's account id.</param>
+/// <param name="UndoState">Where an undo stands.</param>
+public sealed record OnboardingOrderRecord(string OrderKey, string ContentHash, string NormalisedOrder, string Actor, OnboardingUndoState UndoState);

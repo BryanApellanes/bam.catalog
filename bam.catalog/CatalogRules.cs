@@ -39,6 +39,10 @@ public sealed class CatalogRules
             {
                 findings.Add(new CatalogFinding(CatalogFindingKind.Reserved, subject, $"'{application.Handle}' is already a domain's page."));
             }
+            if (application.CustomerAddresses is not null && !CustomerAddressKinds.All.Contains(application.CustomerAddresses, StringComparer.Ordinal))
+            {
+                findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"Its customerAddresses '{application.CustomerAddresses}' is not one of {string.Join(", ", CustomerAddressKinds.All)}."));
+            }
         }
 
         foreach (ProductEntry product in products)
@@ -107,6 +111,12 @@ public sealed class CatalogRules
                 {
                     customerHostDomains[domain.Application] = domain.Name;
                 }
+                if (!string.IsNullOrWhiteSpace(domain.Application)
+                    && applications.FirstOrDefault(entry => entry.Handle == domain.Application) is ApplicationEntry served
+                    && CustomerAddressKinds.Of(served) != CustomerAddressKinds.NamedHost)
+                {
+                    findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"It takes customer hosts, but {served.Handle}'s customerAddresses is {CustomerAddressKinds.Of(served)}, not {CustomerAddressKinds.NamedHost}."));
+                }
                 if (domain.Status != DomainStatuses.Live)
                 {
                     findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"It takes customer hosts but is {domain.Status}, not live."));
@@ -164,6 +174,14 @@ public sealed class CatalogRules
                 {
                     findings.Add(new CatalogFinding(CatalogFindingKind.Duplicate, subject, $"It lists page '{page}' more than once."));
                 }
+            }
+        }
+
+        foreach (ApplicationEntry application in applications.Where(entry => CustomerAddressKinds.Of(entry) == CustomerAddressKinds.NamedHost))
+        {
+            if (!customerHostDomains.ContainsKey(application.Handle ?? string.Empty))
+            {
+                findings.Add(new CatalogFinding(CatalogFindingKind.Missing, Subject("application", application.Handle), $"Its customers get named hosts, but no domain takes customer hosts for it; mark exactly one live domain of {application.Handle} customerHosts."));
             }
         }
 

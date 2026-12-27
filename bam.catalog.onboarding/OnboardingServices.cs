@@ -4,36 +4,60 @@ using Bam.Protocol.Profile;
 
 namespace Bam.Catalog.Onboarding;
 
-/// <summary>Registers onboarding with a <see cref="ServiceRegistry"/>.</summary>
+/// <summary>Registers onboarding with a <see cref="ServiceRegistry"/>. Only the identity service calls it.</summary>
 public static class OnboardingServices
 {
     /// <summary>
-    /// Builds the onboarding run from the registry's catalog source, profile manager and a repository for the ledger
-    /// and the host entries: the organization step, then the host step. Later stories add the membership, branding,
-    /// subscription and invitation steps between and after them.
+    /// Builds the onboarding run over the registry's catalog source, profile manager, name claims and repository: the
+    /// organization step, the brand step, then the host step. Later stories add the membership, branding, invitation
+    /// and subscription steps. A store that can't enforce unique indexes is refused here, so the service doesn't start.
+    /// Live checks come from an <c>IReadOnlyList&lt;ILiveCheck&gt;</c> and the level's sources from
+    /// <see cref="OnboardingLiveSources"/>, when registered.
     /// </summary>
-    /// <param name="registry">A registry with <see cref="ICatalogSource"/>, <see cref="IProfileManager"/> and
-    /// <see cref="IRepository"/> bound.</param>
+    /// <param name="registry">A registry with <see cref="ICatalogSource"/>, <see cref="IProfileManager"/>,
+    /// <see cref="IRepository"/> and the name claims bound.</param>
     /// <returns>The registry, with <see cref="IOnboardingLedger"/>, <see cref="IHostStore"/>,
-    /// <see cref="IHostDirectory"/> and <see cref="OnboardingRun"/> bound.</returns>
+    /// <see cref="IHostDirectory"/>, <see cref="IListingAnswers"/>, <see cref="IDomainProofs"/> and
+    /// <see cref="OnboardingRun"/> bound.</returns>
+    /// <exception cref="InvalidOperationException">The store can't enforce unique indexes, or no name claims are bound.</exception>
     public static ServiceRegistry AddOnboarding(this ServiceRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
         IRepository repository = registry.Get<IRepository>();
-        RepositoryHostStore hosts = new RepositoryHostStore(repository);
+        OnboardingStoreCheck.RequireUniqueIndexes(repository);
+        // bam.protocol#356 replaces this: the identity service binds the real claim store once framework ships it.
+        if (!registry.Contains<INameClaims>())
+        {
+            throw new InvalidOperationException("Onboarding won't start: no name claims are bound. It waits for the claim store (bam.protocol#356).");
+        }
+        INameClaims claims = registry.Get<INameClaims>();
+        foreach (Type type in OnboardingStoreCheck.StoredTypes)
+        {
+            repository.AddType(type);
+        }
+        RepositoryListingAnswers answers = new RepositoryListingAnswers(repository);
+        RepositoryHostStore hosts = new RepositoryHostStore(repository, answers);
+        RepositoryDomainProofs proofs = new RepositoryDomainProofs(repository);
         RepositoryOnboardingLedger ledger = new RepositoryOnboardingLedger(repository);
         ICatalogSource catalog = registry.Get<ICatalogSource>();
         CatalogRules rules = new CatalogRules();
+        IReadOnlyList<ILiveCheck> liveChecks = registry.Contains<IReadOnlyList<ILiveCheck>>() ? registry.Get<IReadOnlyList<ILiveCheck>>() : Array.Empty<ILiveCheck>();
+        OnboardingLiveSources liveSources = registry.Contains<OnboardingLiveSources>() ? registry.Get<OnboardingLiveSources>() : OnboardingLiveSources.None;
         OnboardingRun run = new OnboardingRun(
             new IOnboardingStep[]
             {
-                new OrganizationStep(registry.Get<IProfileManager>(), catalog, rules),
-                new HostStep(catalog, hosts, new HostNames()),
+                new OrganizationStep(registry.Get<IProfileManager>(), catalog, rules, claims, answers),
+                new BrandStep(catalog, rules, claims, repository),
+                new HostStep(catalog, hosts, new HostNames(), claims, answers, proofs),
             },
-            ledger);
+            ledger,
+            liveChecks,
+            liveSources);
         registry.For<IOnboardingLedger>().Use(ledger);
         registry.For<IHostStore>().Use(hosts);
         registry.For<IHostDirectory>().Use(hosts);
+        registry.For<IListingAnswers>().Use(answers);
+        registry.For<IDomainProofs>().Use(proofs);
         registry.For<OnboardingRun>().Use(run);
         return registry;
     }

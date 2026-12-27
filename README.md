@@ -8,11 +8,23 @@ The library depends only on .NET. Its tests use bam.test.
 
 | Entry | What it is | Links |
 |---|---|---|
-| `ApplicationEntry` | Software we build once and every customer shares, named for what it does (Logger) | — |
+| `ApplicationEntry` | Software we build once and every customer shares, named for what it does (Logger), and `customerAddresses`: how its customers are addressed | — |
 | `ProductEntry` | The named offer a customer subscribes to (Lumberjack) | `applications`: one or more application handles |
 | `SkuEntry` | One purchasable size: `quantity`, `unit` and `interval` (`once`, `month` or `year`) | `product` |
 | `BundleEntry` | A named set of SKUs sold together | `skus` |
-| `DomainEntry` | One of our domains, every `roles` entry it plays, its `mainRole`, `status`, the `pages` under it, and optionally the `organization` and `brand` it's known by | optional `product`, `application` |
+| `DomainEntry` | One of our domains, every `roles` entry it plays, its `mainRole`, `status`, the `pages` under it, optionally the `organization` and `brand` it's known by, and `customerHosts` when customers of its application get named hosts under it | optional `product`, `application` |
+
+### Customer addresses
+
+How each application addresses its customers is a catalog fact, `customerAddresses` (threeheadz-tracker#94, revision 13):
+
+| Value | Meaning | Example |
+|---|---|---|
+| `named-host` | Customers get `{name}.{domain}` on the one live domain of this application marked `customerHosts: true` | `identity` on whoiam.is: contoso.whoiam.is |
+| `application` | The application gives its customers their addresses itself | `digital-operations` (the platform's `sites.threeheadz.com`) |
+| `product-host` | Customers use the product's own host; no host carries their name unless they bring their own domain | `logger` on lumberjack.live |
+
+Left out, an application reads as `product-host` (`CustomerAddressKinds.Of`), the value that puts no customer's name in a host. Onboarding reads it: a `named-host` application gets a host per listed name, and the others get a stated "no host here" line, never a refusal.
 
 Roles are `organization`, `brand`, `application`, `product`, `feature`, `store`, `showcase` and `unused`. Statuses are `live`, `parked`, `reserved` and `unused`. Who our customers are (organizations, brands, branding, customer hosts) never goes in the catalog; that lives in a database.
 
@@ -20,7 +32,7 @@ Roles are `organization`, `brand`, `application`, `product`, `feature`, `store`,
 
 ```json
 {
-  "applications": [ { "handle": "logger", "name": "Logger" } ],
+  "applications": [ { "handle": "logger", "name": "Logger", "customerAddresses": "product-host" } ],
   "products": [ { "handle": "lumberjack", "name": "Lumberjack", "applications": [ "logger" ] } ],
   "skus": [ { "handle": "lumberjack-1gb-workstation", "name": "1GB per workstation", "product": "lumberjack", "quantity": 1, "unit": "GB per workstation", "interval": "month" } ],
   "bundles": [ { "handle": "essential", "name": "Essential", "skus": [ "lumberjack-1gb-workstation" ] } ],
@@ -37,6 +49,7 @@ Roles are `organization`, `brand`, `application`, `product`, `feature`, `store`,
 - **Links:** every product, SKU, bundle and domain link names an entry that exists.
 - **Reserved names:** no application takes one of our own names or a domain's page.
 - **Nulls:** a null list, entry or list value is reported.
+- **Customer addresses:** `customerAddresses` is one of `named-host`, `application` or `product-host`; a `named-host` application has exactly one live domain marked `customerHosts` that names it; a `customerHosts` domain names an application, and that application is `named-host`.
 - **Values:** names are present; a SKU's quantity is more than zero, with a unit and a known interval; a domain is a lower-case domain name with known roles, a main role among them, a known status and well-formed, unrepeated pages.
 
 `CatalogRules.ReservedNames` is the list onboarding checks a new organization's name against: our own names, every application handle and every page.

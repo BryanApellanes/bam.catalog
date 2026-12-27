@@ -12,7 +12,10 @@ public enum HostKind
     /// <summary>One of the organization's brands under one of our domains: seattlesbest.whoiam.is.</summary>
     Brand,
 
-    /// <summary>On a domain the customer owns, such as id.contoso.com. Counts only once a DNS record verifies it.</summary>
+    /// <summary>
+    /// On a domain the customer owns, such as id.contoso.com. Onboarding never makes one: it issues a pending
+    /// <see cref="DomainProofData"/>, and the row is made only when the proof succeeds (bam.sites#345).
+    /// </summary>
     CustomerDomain,
 }
 
@@ -28,8 +31,8 @@ public class HostData : KeyedAuditRepoData
     [Index(Unique = true)]
     public string Host { get; set; } = string.Empty;
 
-    /// <summary>The organization it belongs to.</summary>
-    public string OrganizationHandle { get; set; } = string.Empty;
+    /// <summary>The organization it belongs to, by its opaque tenant id (the handle is only a display name).</summary>
+    public string TenantId { get; set; } = string.Empty;
 
     /// <summary>The application it serves.</summary>
     public string ApplicationHandle { get; set; } = string.Empty;
@@ -44,8 +47,8 @@ public class HostData : KeyedAuditRepoData
     public string Kind { get; set; } = nameof(HostKind.Organization);
 
     /// <summary>
-    /// True once the host counts. Hosts on our own domains are verified when saved; one on a customer's domain stays
-    /// false until its DNS record is checked.
+    /// True once the host counts. Hosts on our own domains are verified when saved; a customer's own domain gets a row
+    /// only once proved (bam.sites#345). The directory also requires the organization's stored answer to be listed.
     /// </summary>
     public bool Verified { get; set; }
 }

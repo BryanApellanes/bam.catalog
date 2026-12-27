@@ -1,6 +1,9 @@
 namespace Bam.Catalog.Onboarding;
 
-/// <summary>Remembers what each run did, so a failed run resumes where it stopped and undo knows what to take back.</summary>
+/// <summary>
+/// Remembers what each run did, by whom and for which order contents, so a failed run resumes where it stopped and
+/// undo, given only the order key, knows what to take back (threeheadz-tracker#94, revision 13, Where a run executes).
+/// </summary>
 public interface IOnboardingLedger
 {
     /// <summary>Records a step's state, replacing what was recorded for that order and step.</summary>
@@ -17,4 +20,13 @@ public interface IOnboardingLedger
     /// <param name="orderKey">The order's key.</param>
     /// <returns>The records.</returns>
     IReadOnlyList<OnboardingStepRecord> Find(string orderKey);
+
+    /// <summary>Records the order itself (its normalised contents, hash, actor and undo state), replacing what was recorded for its key.</summary>
+    /// <param name="record">The record.</param>
+    void RecordOrder(OnboardingOrderRecord record);
+
+    /// <summary>Finds the order recorded for a key.</summary>
+    /// <param name="orderKey">The order's key.</param>
+    /// <returns>The record, or null.</returns>
+    OnboardingOrderRecord? FindOrder(string orderKey);
 }

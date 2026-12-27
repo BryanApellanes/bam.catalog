@@ -3,7 +3,10 @@ namespace Bam.Catalog.Onboarding;
 /// <summary>Answers "whose host is this?" for the site host and for Caddy's certificate check.</summary>
 public interface IHostDirectory
 {
-    /// <summary>Finds a host that counts: one on our own domains, or one on a customer's domain that's verified.</summary>
+    /// <summary>
+    /// Finds a host that counts: verified, and its organization's stored listing answer is listed. One exact host;
+    /// there is no list call.
+    /// </summary>
     /// <param name="host">The host name, in any case, with or without a trailing dot.</param>
     /// <returns>The host, or null when it's unknown or not verified.</returns>
     HostData? Find(string host);

@@ -10,6 +10,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The name-claims seam is internal until bam.protocol#356 ships the real contract. -->
+    <InternalsVisibleTo Include="bam.catalog.onboarding.tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\bam.catalog\bam.catalog.csproj" />
     <ProjectReference Include="..\..\bam.base\bam.base\bam.base.csproj" />
     <ProjectReference Include="..\..\bam.data.repositories\bam.data.repositories\bam.data.repositories.csproj" />

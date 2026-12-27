@@ -14,6 +14,45 @@ public sealed record ApplicationEntry
 
     /// <summary>What it does, in a sentence. Optional.</summary>
     public string? Description { get; init; }
+
+    /// <summary>
+    /// How the application addresses its customers: one of <see cref="CustomerAddressKinds"/>
+    /// (threeheadz-tracker#94, revision 13, Customer addresses). Left out, it reads as
+    /// <see cref="CustomerAddressKinds.ProductHost"/>, the one that puts no customer's name in a host; use
+    /// <see cref="CustomerAddressKinds.Of"/> to read it.
+    /// </summary>
+    public string? CustomerAddresses { get; init; }
+}
+
+/// <summary>The ways an application can address its customers (<see cref="ApplicationEntry.CustomerAddresses"/>).</summary>
+public static class CustomerAddressKinds
+{
+    /// <summary>
+    /// Customers get <c>{name}.{domain}</c> on the one live domain of this application marked
+    /// <see cref="DomainEntry.CustomerHosts"/>, such as contoso.whoiam.is for <c>identity</c>.
+    /// </summary>
+    public const string NamedHost = "named-host";
+
+    /// <summary>The application gives its customers their addresses itself, as the platform's <c>sites.threeheadz.com</c> does.</summary>
+    public const string Application = "application";
+
+    /// <summary>
+    /// Customers use the product's own host, and no host carries their name unless they bring their own domain. The
+    /// value used when an application leaves it out.
+    /// </summary>
+    public const string ProductHost = "product-host";
+
+    /// <summary>Every value, in the spelling a catalog uses.</summary>
+    public static IReadOnlyList<string> All { get; } = new[] { NamedHost, Application, ProductHost };
+
+    /// <summary>How <paramref name="application"/> addresses its customers, reading a missing value as <see cref="ProductHost"/>.</summary>
+    /// <param name="application">The application.</param>
+    /// <returns>Its value as written, or <see cref="ProductHost"/>.</returns>
+    public static string Of(ApplicationEntry application)
+    {
+        ArgumentNullException.ThrowIfNull(application);
+        return application.CustomerAddresses ?? ProductHost;
+    }
 }
 
 /// <summary>The named offer a customer subscribes to, built from one or more applications.</summary>
@@ -111,9 +150,9 @@ public sealed record DomainEntry
     public string? Application { get; init; }
 
     /// <summary>
-    /// Whether customers of <see cref="Application"/> get host names under this domain (contoso.whoiam.is). At most one
-    /// domain per application says so, it must name an application and be live, and onboarding refuses an
-    /// application that has none (threeheadz-tracker#94, revision 9).
+    /// Whether customers of <see cref="Application"/> get host names under this domain (contoso.whoiam.is). Only a
+    /// <see cref="CustomerAddressKinds.NamedHost"/> application's domain may say so; such an application needs exactly
+    /// one, and it must be live (threeheadz-tracker#94, revision 13, Customer addresses).
     /// </summary>
     public bool CustomerHosts { get; init; }
 

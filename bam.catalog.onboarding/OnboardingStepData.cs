@@ -25,9 +25,30 @@ public class OnboardingStepData : KeyedAuditRepoData
     /// <summary>Why the step failed, when it did.</summary>
     public string? Failure { get; set; }
 
-    /// <summary>Who ran the step last: the signed-in owner's handle.</summary>
+    /// <summary>Who ran the step last: the owner's account id.</summary>
     public string Actor { get; set; } = string.Empty;
 
     /// <summary>The order's content hash when the step last ran.</summary>
     public string ContentHash { get; set; } = string.Empty;
+}
+
+/// <summary>The ledger's row for one order: its normalised contents, their hash, the actor and the undo state.</summary>
+public class OnboardingOrderData : KeyedAuditRepoData
+{
+    /// <summary>The order's key.</summary>
+    [CompositeKey]
+    [Bam.Data.Index(Unique = true)]
+    public string OrderKey { get; set; } = string.Empty;
+
+    /// <summary>The order's content hash.</summary>
+    public string ContentHash { get; set; } = string.Empty;
+
+    /// <summary>The order's normalised contents.</summary>
+    public string NormalisedOrder { get; set; } = string.Empty;
+
+    /// <summary>Who last applied or undid it: the owner's account id.</summary>
+    public string Actor { get; set; } = string.Empty;
+
+    /// <summary>The <see cref="OnboardingUndoState"/>, by name.</summary>
+    public string UndoState { get; set; } = string.Empty;
 }

@@ -12,8 +12,8 @@ public class BrandData : KeyedAuditRepoData
     [CompositeKey]
     public string Handle { get; set; } = string.Empty;
 
-    /// <summary>The organization that owns it.</summary>
-    public string OrganizationHandle { get; set; } = string.Empty;
+    /// <summary>The organization that owns it, by its opaque tenant id.</summary>
+    public string TenantId { get; set; } = string.Empty;
 
     /// <summary>The name the public knows.</summary>
     public string Name { get; set; } = string.Empty;

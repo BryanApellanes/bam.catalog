@@ -1,26 +1,34 @@
 using Bam.Data.Dynamic.Objects;
+using Bam.Data.Repositories;
+using Bam.Protocol.Profile;
 using Bam.Data.Objects;
 using Bam.Encryption;
 using Bam.Storage;
 
 namespace Bam.Catalog.Onboarding.Tests;
 
-/// <summary>A catalog shaped like Server1's: identity on whoiam.is, the platform on threeheadz.com.</summary>
+/// <summary>
+/// A catalog shaped like Server1's: identity on whoiam.is (named-host), the platform on threeheadz.com (application),
+/// logger on lumberjack.live and site-host (product-host), and twice, a named-host application broken on purpose with
+/// two customer-host domains.
+/// </summary>
 internal sealed class FixedCatalogSource : ICatalogSource
 {
     public CatalogDocument Load() => new CatalogDocument
     {
         Applications = new List<ApplicationEntry>
         {
-            new ApplicationEntry { Handle = "identity", Name = "Identity" },
-            new ApplicationEntry { Handle = "digital-operations", Name = "Digital Operations" },
-            new ApplicationEntry { Handle = "logger", Name = "Logger" },
-            new ApplicationEntry { Handle = "twice", Name = "On two domains" },
+            new ApplicationEntry { Handle = "identity", Name = "Identity", CustomerAddresses = CustomerAddressKinds.NamedHost },
+            new ApplicationEntry { Handle = "digital-operations", Name = "Digital Operations", CustomerAddresses = CustomerAddressKinds.Application },
+            new ApplicationEntry { Handle = "logger", Name = "Logger", CustomerAddresses = CustomerAddressKinds.ProductHost },
+            new ApplicationEntry { Handle = "site-host", Name = "Site host" },
+            new ApplicationEntry { Handle = "twice", Name = "On two domains", CustomerAddresses = CustomerAddressKinds.NamedHost },
         },
         Products = new List<ProductEntry>
         {
             new ProductEntry { Handle = "digital-operations-platform", Name = "Platform", Applications = new List<string> { "digital-operations" } },
             new ProductEntry { Handle = "whoiam", Name = "WhoIAm", Applications = new List<string> { "identity" } },
+            new ProductEntry { Handle = "lumberjack", Name = "Lumberjack", Applications = new List<string> { "logger" } },
         },
         Skus = new List<SkuEntry>
         {
@@ -36,6 +44,7 @@ internal sealed class FixedCatalogSource : ICatalogSource
         {
             new DomainEntry { Name = "threeheadz.com", Roles = new List<string> { DomainRoles.Organization, DomainRoles.Product }, MainRole = DomainRoles.Organization, Status = "live", Application = "digital-operations", Pages = new List<string> { "retail" } },
             new DomainEntry { Name = "whoiam.is", Roles = new List<string> { DomainRoles.Application, DomainRoles.Product }, MainRole = DomainRoles.Product, Status = "live", Application = "identity", CustomerHosts = true },
+            new DomainEntry { Name = "lumberjack.live", Roles = new List<string> { DomainRoles.Product }, MainRole = DomainRoles.Product, Status = "live", Product = "lumberjack", Application = "logger" },
             new DomainEntry { Name = "twice.one", Roles = new List<string> { DomainRoles.Application }, MainRole = DomainRoles.Application, Status = "live", Application = "twice", CustomerHosts = true },
             new DomainEntry { Name = "twice.two", Roles = new List<string> { DomainRoles.Application }, MainRole = DomainRoles.Application, Status = "live", Application = "twice", CustomerHosts = true },
         },
@@ -46,8 +55,11 @@ internal sealed class FixedCatalogSource : ICatalogSource
 internal sealed class MemoryOnboardingLedger : IOnboardingLedger
 {
     private readonly Dictionary<string, OnboardingStepRecord> _records = new Dictionary<string, OnboardingStepRecord>(StringComparer.Ordinal);
+    private readonly Dictionary<string, OnboardingOrderRecord> _orders = new Dictionary<string, OnboardingOrderRecord>(StringComparer.Ordinal);
 
     public int Writes { get; private set; }
+
+    public List<OnboardingUndoState> UndoStates { get; } = new List<OnboardingUndoState>();
 
     public void Record(OnboardingStepRecord record)
     {
@@ -60,6 +72,44 @@ internal sealed class MemoryOnboardingLedger : IOnboardingLedger
 
     public IReadOnlyList<OnboardingStepRecord> Find(string orderKey) =>
         _records.Values.Where(record => record.OrderKey == orderKey).ToList();
+
+    public void RecordOrder(OnboardingOrderRecord record)
+    {
+        _orders[record.OrderKey] = record;
+        UndoStates.Add(record.UndoState);
+        Writes++;
+    }
+
+    public OnboardingOrderRecord? FindOrder(string orderKey) =>
+        _orders.TryGetValue(orderKey, out OnboardingOrderRecord? record) ? record : null;
+}
+
+/// <summary>A live check that answers what it's told, or throws, and counts its calls.</summary>
+internal sealed class FixedLiveCheck : ILiveCheck
+{
+    private readonly Queue<LiveAnswer?> _answers;
+
+    /// <param name="source">The source's name.</param>
+    /// <param name="answers">Answers in turn; the last repeats. Null means throw (didn't answer).</param>
+    public FixedLiveCheck(string source, params LiveAnswer?[] answers)
+    {
+        Source = source;
+        _answers = new Queue<LiveAnswer?>(answers);
+    }
+
+    public string Source { get; }
+
+    public int Calls { get; private set; }
+
+    public LiveCheckSubject? LastSubject { get; private set; }
+
+    public LiveAnswer Check(LiveCheckSubject subject)
+    {
+        Calls++;
+        LastSubject = subject;
+        LiveAnswer? answer = _answers.Count > 1 ? _answers.Dequeue() : _answers.Peek();
+        return answer ?? throw new TimeoutException(Source + " timed out");
+    }
 }
 
 /// <summary>A step that records what it's asked to do, and can be told to refuse or to fail once.</summary>
@@ -131,6 +181,31 @@ internal sealed class RecordingStep : IOnboardingStep
 
 internal static class OnboardingStores
 {
+    /// <summary>The order every step test starts from: Contoso, listed, on identity at dev.</summary>
+    public static readonly OnboardingOrder Contoso = new OnboardingOrder { Listing = OnboardingListing.Listed, ListingReference = "email 2026-12-20", OrganizationHandle = "contoso", Name = "Contoso", Applications = new[] { "identity" } };
+
+    /// <summary>The real steps over one store, the name-claims double, and a profile manager.</summary>
+    public static OnboardingRun Run(IProfileManager profiles, IRepository store, MemoryNameClaims claims, params ILiveCheck[] liveChecks) =>
+        Run(profiles, store, claims, OnboardingLiveSources.None, liveChecks);
+
+    /// <summary>The real steps over one store, the name-claims double, a profile manager and the level's live sources.</summary>
+    public static OnboardingRun Run(IProfileManager profiles, IRepository store, MemoryNameClaims claims, OnboardingLiveSources sources, params ILiveCheck[] liveChecks)
+    {
+        FixedCatalogSource catalog = new FixedCatalogSource();
+        CatalogRules rules = new CatalogRules();
+        RepositoryListingAnswers answers = new RepositoryListingAnswers(store);
+        return new OnboardingRun(
+            new IOnboardingStep[]
+            {
+                new OrganizationStep(profiles, catalog, rules, claims, answers),
+                new BrandStep(catalog, rules, claims, store),
+                new HostStep(catalog, new RepositoryHostStore(store, answers), new HostNames(), claims, answers, new RepositoryDomainProofs(store)),
+            },
+            new RepositoryOnboardingLedger(store),
+            liveChecks,
+            sources);
+    }
+
     /// <summary>A file-backed, encrypted object store under ./.bam/tests/&lt;name&gt;, emptied first.</summary>
     public static ObjectDataRepository Create(string testName)
     {

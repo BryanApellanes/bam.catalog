@@ -31,18 +31,18 @@ public class HostUniquenessShould : UnitTestMenuContainer
             repository.WarningsAsErrors = false;
             repository.AddType(typeof(HostData));
 
-            HostData first = repository.Create(new HostData { Host = "contoso.dev.whoiam.is", OrganizationHandle = "contoso", ApplicationHandle = "identity", Level = "dev", Verified = true });
+            HostData first = repository.Create(new HostData { Host = "contoso.dev.whoiam.is", TenantId = "t-contoso", ApplicationHandle = "identity", Level = "dev", Verified = true });
             string second;
             try
             {
-                HostData? raced = repository.Create(new HostData { Host = "contoso.dev.whoiam.is", OrganizationHandle = "mallory", ApplicationHandle = "identity", Level = "dev", Verified = true });
+                HostData? raced = repository.Create(new HostData { Host = "contoso.dev.whoiam.is", TenantId = "t-mallory", ApplicationHandle = "identity", Level = "dev", Verified = true });
                 second = raced is null ? "refused: " + (repository.LastException?.Message ?? "no reason") : "saved";
             }
             catch (Exception ex)
             {
                 second = "refused: " + ex.Message;
             }
-            List<string> owners = repository.Query<HostData>((Func<HostData, bool>)(host => host.Host == "contoso.dev.whoiam.is")).Select(host => host.OrganizationHandle).ToList();
+            List<string> owners = repository.Query<HostData>((Func<HostData, bool>)(host => host.Host == "contoso.dev.whoiam.is")).Select(host => host.TenantId).ToList();
             return new UniqueOutcome(first is not null, second, owners);
         })
         .TheTest
@@ -50,7 +50,7 @@ public class HostUniquenessShould : UnitTestMenuContainer
         {
             because.ItsTrue("the first entry is saved", outcome.FirstSaved);
             because.ItsTrue($"the second is refused by the store ({outcome.Second})", outcome.Second.StartsWith("refused", StringComparison.Ordinal));
-            because.ItsTrue($"and only contoso holds the name ({string.Join(",", outcome.Owners)})", outcome.Owners.SequenceEqual(new[] { "contoso" }));
+            because.ItsTrue($"and only contoso holds the name ({string.Join(",", outcome.Owners)})", outcome.Owners.SequenceEqual(new[] { "t-contoso" }));
         })
         .SoBeHappy()
         .UnlessItFailed();

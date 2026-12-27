@@ -120,9 +120,9 @@ public class OnboardingRunShould : UnitTestMenuContainer
             OnboardingRun run = new OnboardingRun(steps, new MemoryOnboardingLedger());
             run.Apply(Contoso, "owner");
             calls.Clear();
-            OnboardingResult undo = run.Undo(Contoso, "owner");
+            OnboardingResult undo = run.Undo(Contoso.Key, "owner");
             List<string> undoCalls = calls.ToList();
-            OnboardingResult again = run.Undo(Contoso, "owner");
+            OnboardingResult again = run.Undo(Contoso.Key, "owner");
             OnboardingResult reapplied = run.Apply(Contoso, "owner");
             return new UndoOutcome(undo, undoCalls, steps.Select(step => string.Join(";", step.LastUndone ?? Array.Empty<string>())).ToList(), again, reapplied, steps[0].LastResuming);
         })
