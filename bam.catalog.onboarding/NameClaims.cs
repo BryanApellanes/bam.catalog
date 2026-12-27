@@ -136,6 +136,9 @@ internal enum NameClaimRefusal
     /// <summary>The undo holding the name has started removing, so the name can't be given back.</summary>
     UndoRemovalStarted,
 
+    /// <summary>The undo holding the name hasn't begun removing, so it can't finish.</summary>
+    UndoRemovalNotStarted,
+
     /// <summary>The member mark's acceptance wasn't refused, so its mark stays.</summary>
     AcceptanceNotRefused,
 

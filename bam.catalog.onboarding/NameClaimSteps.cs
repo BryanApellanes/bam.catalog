@@ -267,6 +267,7 @@ internal static class NameClaimSteps
         NameClaimRefusal.InvalidTenantId => "the tenant id isn't valid",
         NameClaimRefusal.AcceptanceNotRefused => "its acceptance wasn't refused",
         NameClaimRefusal.UndoRemovalStarted => "its undo already began removing",
+        NameClaimRefusal.UndoRemovalNotStarted => "its undo hasn't begun removing",
         _ => reason.ToString(),
     };
 

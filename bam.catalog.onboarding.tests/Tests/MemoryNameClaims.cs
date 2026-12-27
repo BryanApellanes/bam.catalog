@@ -20,6 +20,7 @@ internal sealed class MemoryNameClaims : INameClaims
     // Which organization a tenant id belongs to, and the ids a past holder gave up: an id is never used by another holder (bam.protocol#361 round 2).
     private readonly Dictionary<string, string> _tenantOrganizations = new Dictionary<string, string>(StringComparer.Ordinal);
     private readonly HashSet<string> _spentTenants = new HashSet<string>(StringComparer.Ordinal);
+    private readonly HashSet<string> _refusedAcceptances = new HashSet<string>(StringComparer.Ordinal);
     private string? _crashAfter;
 
     /// <summary>When true, every call answers as a store that can't be reached.</summary>
@@ -33,6 +34,16 @@ internal sealed class MemoryNameClaims : INameClaims
 
     /// <summary>Keeps a name for one order (a customer promised it before their level has organizations).</summary>
     public void Reserve(string name, string forOrderKey) => _reserved[name] = forOrderKey;
+
+    /// <summary>Records an acceptance as refused, as the owner's refusal does: a member mark for it is then MarkNotAllowed.</summary>
+    /// <param name="acceptanceId">The refused acceptance.</param>
+    public void RefuseAcceptance(string acceptanceId)
+    {
+        lock (_lock)
+        {
+            _refusedAcceptances.Add(acceptanceId);
+        }
+    }
 
     /// <summary>
     /// The next call whose "Method name" starts with <paramref name="call"/> applies, then throws, as if the process
@@ -91,7 +102,7 @@ internal sealed class MemoryNameClaims : INameClaims
                     case NameClaimState.Held:
                         return Refuse(NameClaimRefusal.Held, current);
                     case NameClaimState.Claimed:
-                        return current.TenantId == tenantId && current.OrderKey == orderKey
+                        return current.TenantId == tenantId && current.OrderKey == orderKey && current.Kind == kind
                             ? new NameClaimResult.Applied(current)
                             : Refuse(NameClaimRefusal.AlreadyClaimed, current);
                 }
@@ -115,6 +126,10 @@ internal sealed class MemoryNameClaims : INameClaims
             {
                 return Task.FromResult<NameOwnerResult>(new NameOwnerResult.Refused(NameClaimRefusal.Unreachable));
             }
+            if (!HostLabel.TryParse(name, out _))
+            {
+                return Task.FromResult<NameOwnerResult>(new NameOwnerResult.Refused(NameClaimRefusal.InvalidName));
+            }
             return Task.FromResult<NameOwnerResult>(_claims.TryGetValue(name, out NameClaim? claim) ? new NameOwnerResult.Found(claim) : new NameOwnerResult.NoClaim());
         }
     }
@@ -137,6 +152,10 @@ internal sealed class MemoryNameClaims : INameClaims
             if (current.State != NameClaimState.Claimed)
             {
                 return Refuse(current.State == NameClaimState.Retired ? NameClaimRefusal.Retired : NameClaimRefusal.NotClaimed, current);
+            }
+            if (mark == NameMark.Member && acceptanceId is not null && _refusedAcceptances.Contains(acceptanceId))
+            {
+                return Refuse(NameClaimRefusal.MarkNotAllowed, current);
             }
             if (current.Marks.Any(entry => entry.Mark == mark && entry.AcceptanceId == acceptanceId))
             {
@@ -237,7 +256,7 @@ internal sealed class MemoryNameClaims : INameClaims
             if (!undo.RemovalStarted)
             {
                 // An undo finishes only after it began removing.
-                return Refuse(NameClaimRefusal.UndoUnfinished, current);
+                return Refuse(NameClaimRefusal.UndoRemovalNotStarted, current);
             }
             if (undo.Finished)
             {

@@ -197,7 +197,7 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
         .ShouldPass<UndoRulesOutcome>((because, outcome) =>
         {
             because.ItsTrue($"removal begins only on a held name ({outcome.BeginBeforeHold})", outcome.BeginBeforeHold == "Refused NotHeld");
-            because.ItsTrue($"an undo finishes only after it began removing ({outcome.FinishBeforeBegin})", outcome.FinishBeforeBegin == "Refused UndoUnfinished");
+            because.ItsTrue($"an undo finishes only after it began removing ({outcome.FinishBeforeBegin})", outcome.FinishBeforeBegin == "Refused UndoRemovalNotStarted");
             because.ItsTrue($"while holding, reclaim and release wait for the undo ({outcome.ReclaimWhileHolding}, {outcome.ReleaseWhileHolding})", outcome.ReclaimWhileHolding == "Refused UndoUnfinished" && outcome.ReleaseWhileHolding == "Refused UndoUnfinished");
             because.ItsTrue($"begin applies, and again is idempotent ({outcome.Begin}, {outcome.BeginAgain})", outcome.Begin == "Applied Held 0" && outcome.BeginAgain == "Applied Held 0");
             because.ItsTrue($"another undo can't begin it ({outcome.BeginOtherUndo})", outcome.BeginOtherUndo == "Refused WrongUndo");
@@ -325,6 +325,39 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void FollowTheRoundTwoFinalRules()
+    {
+        When.A<NameClaimsDoubleShould>("repeats a claim as another kind, looks up a name with capitals, and marks a refused acceptance (bam.protocol#361 round 2, de2207a5)", () => this, _ =>
+        {
+            MemoryNameClaims claims = new MemoryNameClaims();
+            claims.ClaimAsync("contoso", NameKind.Organization, "t1", "contoso@dev").GetAwaiter().GetResult();
+            string sameKind = Describe(claims.ClaimAsync("contoso", NameKind.Organization, "t1", "contoso@dev").GetAwaiter().GetResult());
+            string otherKind = Describe(claims.ClaimAsync("contoso", NameKind.Brand, "t1", "contoso@dev").GetAwaiter().GetResult());
+            string capitals = claims.OwnerAsync("Contoso").GetAwaiter().GetResult() switch
+            {
+                NameOwnerResult.Refused refused => $"Refused {refused.Reason}",
+                NameOwnerResult.Found => "Found",
+                _ => "NoClaim",
+            };
+            claims.RefuseAcceptance("a-refused");
+            string refusedMember = Describe(claims.MarkLiveAsync("contoso", "t1", NameMark.Member, "a-refused").GetAwaiter().GetResult());
+            string otherMember = Describe(claims.MarkLiveAsync("contoso", "t1", NameMark.Member, "a-ok").GetAwaiter().GetResult());
+            return new RoundTwoFinalOutcome(sameKind, otherKind, capitals, refusedMember, otherMember);
+        })
+        .TheTest
+        .ShouldPass<RoundTwoFinalOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the same kind repeats ({outcome.SameKind})", outcome.SameKind == "Applied Claimed 0");
+            because.ItsTrue($"another kind is AlreadyClaimed ({outcome.OtherKind})", outcome.OtherKind == "Refused AlreadyClaimed");
+            because.ItsTrue($"a name with capitals is InvalidName ({outcome.Capitals})", outcome.Capitals == "Refused InvalidName");
+            because.ItsTrue($"a member mark for a refused acceptance is MarkNotAllowed ({outcome.RefusedMember})", outcome.RefusedMember == "Refused MarkNotAllowed");
+            because.ItsTrue($"another acceptance still marks ({outcome.OtherMember})", outcome.OtherMember == "Applied Claimed 1");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
     private static string Stage(NameClaim? claim) => claim is null ? "missing" : claim.Undo is null ? $"{claim.State} none" : $"{claim.State} {claim.Undo.UndoId} {claim.Undo.Stage}";
 
     private static string Describe(NameClaimResult result) => result switch
@@ -333,6 +366,8 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
         NameClaimResult.Refused refused when !refused.IsApplied => $"Refused {refused.Reason}",
         _ => "unknown",
     };
+
+    private sealed record RoundTwoFinalOutcome(string SameKind, string OtherKind, string Capitals, string RefusedMember, string OtherMember);
 
     private sealed record RoundTwoOutcome(string ReleaseRetired, string HoldRetired, string BrandSharesTenant, string OtherOrganizationSameTenant, string ClaimAfterRelease, string ClaimAfterReleaseNewTenant, bool HeldUtcKept, bool RowChangedAfterHold, string ReclaimToSpentTenant);
 
