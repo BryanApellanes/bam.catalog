@@ -1,3 +1,4 @@
+using Bam.Protocol.Claims;
 namespace Bam.Catalog.Onboarding;
 
 /// <summary>The prefixes steps use for what they record as created, and reading them back.</summary>

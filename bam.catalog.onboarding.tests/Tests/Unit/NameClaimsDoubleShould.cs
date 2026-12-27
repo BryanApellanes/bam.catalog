@@ -1,4 +1,5 @@
 using Bam.Test;
+using Bam.Protocol.Claims;
 
 namespace Bam.Catalog.Onboarding.Tests.Unit;
 
@@ -18,7 +19,7 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
             claims.ClaimAsync("contoso", NameKind.Organization, "t1", "contoso@dev").GetAwaiter().GetResult();
             claims.ClaimAsync("fabrikam", NameKind.Organization, "t2", "fabrikam@dev").GetAwaiter().GetResult();
             claims.MarkLiveAsync("fabrikam", "t2", NameMark.Member, "a1").GetAwaiter().GetResult();
-            claims.MarkLiveAsync("contoso", "t1", NameMark.Published).GetAwaiter().GetResult();
+            claims.MarkLiveAsync("contoso", "t1", NameMark.Published, null).GetAwaiter().GetResult();
             return new HoldRulesOutcome(
                 Describe(claims.HoldAsync("contoso", "t9", "contoso@dev", "u1").GetAwaiter().GetResult()),
                 Describe(claims.HoldAsync("contoso", "t1", "contoso@test", "u1").GetAwaiter().GetResult()),
@@ -48,7 +49,7 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
         {
             MemoryNameClaims claims = new MemoryNameClaims();
             claims.ClaimAsync("contoso", NameKind.Organization, "t1", "contoso@dev").GetAwaiter().GetResult();
-            claims.MarkLiveAsync("contoso", "t1", NameMark.Published).GetAwaiter().GetResult();
+            claims.MarkLiveAsync("contoso", "t1", NameMark.Published, null).GetAwaiter().GetResult();
             claims.HoldAsync("contoso", "t1", "contoso@dev", "u1").GetAwaiter().GetResult();
             return new UnholdRulesOutcome(
                 Describe(claims.UnholdAsync("contoso", "t9", "contoso@dev").GetAwaiter().GetResult()),
@@ -107,7 +108,7 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
         {
             MemoryNameClaims claims = new MemoryNameClaims();
             claims.ClaimAsync("contoso", NameKind.Organization, "t1", "contoso@dev").GetAwaiter().GetResult();
-            claims.MarkLiveAsync("contoso", "t1", NameMark.Published).GetAwaiter().GetResult();
+            claims.MarkLiveAsync("contoso", "t1", NameMark.Published, null).GetAwaiter().GetResult();
             claims.ClaimAsync("typo", NameKind.Organization, "t2", "typo@dev").GetAwaiter().GetResult();
             string published = Describe(claims.ReleaseAsync("contoso", "t1", "contoso@dev").GetAwaiter().GetResult());
             string otherTenant = Describe(claims.ReleaseAsync("typo", "t9", "typo@dev").GetAwaiter().GetResult());
@@ -146,7 +147,7 @@ public class NameClaimsDoubleShould : UnitTestMenuContainer
             List<string> results = new List<string>
             {
                 Describe(claims.ClaimAsync("fabrikam", NameKind.Organization, "t2", "fabrikam@dev").GetAwaiter().GetResult()),
-                Describe(claims.MarkLiveAsync("contoso", "t1", NameMark.Published).GetAwaiter().GetResult()),
+                Describe(claims.MarkLiveAsync("contoso", "t1", NameMark.Published, null).GetAwaiter().GetResult()),
                 Describe(claims.RemoveMemberMarkAsync("contoso", "t1", "a1").GetAwaiter().GetResult()),
                 Describe(claims.HoldAsync("contoso", "t1", "contoso@dev", "u1").GetAwaiter().GetResult()),
                 Describe(claims.BeginUndoRemovalAsync("contoso", "u1").GetAwaiter().GetResult()),

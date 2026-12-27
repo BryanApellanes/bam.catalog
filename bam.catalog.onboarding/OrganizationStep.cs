@@ -2,6 +2,7 @@ using Bam.Protocol.Data;
 using Bam.Protocol.Data.Profile;
 using Bam.Protocol.Profile;
 using Bam.Protocol.Profile.Registration;
+using Bam.Protocol.Claims;
 
 namespace Bam.Catalog.Onboarding;
 

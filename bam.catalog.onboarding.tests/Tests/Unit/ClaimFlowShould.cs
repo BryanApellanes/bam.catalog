@@ -3,6 +3,7 @@ using Bam.Protocol.Data;
 using Bam.Protocol.Profile;
 using Bam.Protocol.Profile.Registration;
 using Bam.Test;
+using Bam.Protocol.Claims;
 
 namespace Bam.Catalog.Onboarding.Tests.Unit;
 
@@ -77,7 +78,7 @@ public class ClaimFlowShould : UnitTestMenuContainer
             OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
             run.Apply(ContosoWithBrand, "owner");
             string tenant = claims.Peek("contoso")!.TenantId;
-            claims.MarkLiveAsync("contoso", tenant, NameMark.Published).GetAwaiter().GetResult();
+            claims.MarkLiveAsync("contoso", tenant, NameMark.Published, null).GetAwaiter().GetResult();
             claims.Calls.Clear();
             OnboardingResult undone = run.Undo(ContosoWithBrand.Key, "owner");
             return new HoldOutcome(undone, claims.Peek("contoso")!, claims.Peek("fourthcoffee")!, claims.Calls.Where(call => call.StartsWith("Hold", StringComparison.Ordinal) || call.StartsWith("Release", StringComparison.Ordinal) || call.StartsWith("Unhold", StringComparison.Ordinal)).ToList());
@@ -226,7 +227,7 @@ public class ClaimFlowShould : UnitTestMenuContainer
             OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
             run.Apply(ContosoWithBrand, "owner");
             string oldTenant = claims.Peek("contoso")!.TenantId;
-            claims.MarkLiveAsync("contoso", oldTenant, NameMark.Published).GetAwaiter().GetResult();
+            claims.MarkLiveAsync("contoso", oldTenant, NameMark.Published, null).GetAwaiter().GetResult();
             run.Undo(ContosoWithBrand.Key, "owner");
             OnboardingOrder corrected = ContosoWithBrand with { Name = "Contoso Ltd" };
             string withoutCorrects = OnboardingStores.Catch(() => run.Apply(corrected, "owner"));

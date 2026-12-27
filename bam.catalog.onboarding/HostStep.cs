@@ -1,3 +1,4 @@
+using Bam.Protocol.Claims;
 namespace Bam.Catalog.Onboarding;
 
 /// <summary>

@@ -1,4 +1,5 @@
 using Bam.Data.Repositories;
+using Bam.Protocol.Claims;
 
 namespace Bam.Catalog.Onboarding;
 

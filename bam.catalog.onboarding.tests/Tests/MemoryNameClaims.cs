@@ -1,7 +1,8 @@
+using Bam.Protocol.Claims;
 namespace Bam.Catalog.Onboarding.Tests;
 
-// bam.protocol#356 (interface PR pending) replaces this: a test double of the pinned INameClaims contract (shape from
-// bam.protocol#361), kept to its rules so the steps are tested against the behaviour framework will ship.
+// A test double of bam.protocol's INameClaims (bam.protocol#361), kept to its rules so the steps are tested against the
+// behaviour the real store (bam.protocol#356) will have.
 /// <summary>
 /// An in-memory claim store. Each call is one conditional write under one lock, idempotent for the same tenant, order
 /// and undo. Hold applies only for that tenant and order with no mark but published, and records its undo; once that
@@ -134,7 +135,7 @@ internal sealed class MemoryNameClaims : INameClaims
         }
     }
 
-    public Task<NameClaimResult> MarkLiveAsync(string name, string tenantId, NameMark mark, string? acceptanceId = null, CancellationToken cancellationToken = default) =>
+    public Task<NameClaimResult> MarkLiveAsync(string name, string tenantId, NameMark mark, string? acceptanceId, CancellationToken cancellationToken = default) =>
         Write("MarkLive " + name, () =>
         {
             if (!_claims.TryGetValue(name, out NameClaim? current))

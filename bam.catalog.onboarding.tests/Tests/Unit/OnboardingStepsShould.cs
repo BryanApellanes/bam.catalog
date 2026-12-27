@@ -3,6 +3,7 @@ using Bam.Protocol.Data;
 using Bam.Protocol.Profile;
 using Bam.Protocol.Profile.Registration;
 using Bam.Test;
+using Bam.Protocol.Claims;
 
 namespace Bam.Catalog.Onboarding.Tests.Unit;
 

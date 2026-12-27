@@ -2,6 +2,7 @@ using Bam.Data.Objects;
 using Bam.Protocol.Data;
 using Bam.Protocol.Profile;
 using Bam.Test;
+using Bam.Protocol.Claims;
 
 namespace Bam.Catalog.Onboarding.Tests.Unit;
 
