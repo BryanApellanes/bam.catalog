@@ -102,9 +102,16 @@ public sealed class BrandStep : IOnboardingStep, INameHoldingStep
         }
     }
 
-    NameHoldOutcome INameHoldingStep.HoldNames(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.Hold(_claims, order, created);
+    NameUndoOutcome INameHoldingStep.HoldNames(OnboardingOrder order, IReadOnlyList<string> created, string undoId) => NameClaimSteps.Hold(_claims, order, created, undoId);
 
-    void INameHoldingStep.UnholdNames(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.Unhold(_claims, order, created);
+    /// <inheritdoc />
+    NameUndoOutcome INameHoldingStep.BeginUndoRemoval(OnboardingOrder order, IReadOnlyList<string> created, string undoId) => NameClaimSteps.BeginUndoRemoval(_claims, created, undoId);
+
+    /// <inheritdoc />
+    NameUndoOutcome INameHoldingStep.FinishUndo(OnboardingOrder order, IReadOnlyList<string> created, string undoId) => NameClaimSteps.FinishUndo(_claims, created, undoId);
+
+    /// <inheritdoc />
+    NameUndoOutcome INameHoldingStep.UnholdNames(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.Unhold(_claims, order, created);
 
     private void Save(BrandData brand, List<string> created)
     {

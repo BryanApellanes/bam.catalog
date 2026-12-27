@@ -91,10 +91,21 @@ public sealed class OnboardingRun
             }
             if (stored is not null && stored.UndoState == OnboardingUndoState.Holding)
             {
-                // A crash between undo's holds and its unholds: finish it by giving the names back.
+                // An undo stopped before it recorded "removal started": give the names back, unless the claim store
+                // says its removal had begun, in which case only undo may finish it.
                 OnboardingOrder storedOrder = OnboardingOrder.FromNormalised(stored.NormalisedOrder);
-                notes.AddRange(UnholdAll(storedOrder, Active(order.Key)));
-                stored = stored with { UndoState = OnboardingUndoState.None, Actor = actor };
+                GiveBack giveBack = GiveBackAll(storedOrder, Active(order.Key));
+                if (giveBack.Problem == NameUndoProblem.RemovalStarted)
+                {
+                    _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.Removing, Actor = actor });
+                    throw new OnboardingRefusedException($"An undo of {order.Key} is unfinished. Run undo again to finish it.");
+                }
+                if (giveBack.Problem != NameUndoProblem.None)
+                {
+                    throw new OnboardingRefusedException($"An undo of {order.Key} stopped while holding names, and they couldn't all be given back: {giveBack.Detail}. Nothing was applied; run apply or undo again.");
+                }
+                notes.AddRange(giveBack.Notes);
+                stored = stored with { UndoState = OnboardingUndoState.None, Actor = actor, UndoId = null };
                 _ledger.RecordOrder(stored);
             }
             bool fresh = stored?.UndoState == OnboardingUndoState.Undone;
@@ -143,12 +154,16 @@ public sealed class OnboardingRun
     }
 
     /// <summary>
-    /// Takes back what applying the order created, given only its key: the ledger keeps the order. It asks every step
-    /// whether its undo may run and every live source whether the customer is live, and refuses on any no, yes or
-    /// can't-tell, changing nothing. It then holds the order's names for the same customer, and checks again; a
-    /// refused hold or a second-check refusal gives the names back with <c>Unhold</c>. Only then does it record its
-    /// first removal and remove what each step recorded, last step first. The names stay held, so a corrected order
-    /// can take them back. A failure stops the undo there, and running it again resumes.
+    /// Takes back what applying the order created, given only its key: the ledger keeps the order. In order:
+    /// (1) it asks every step whether its undo may run and every live source whether the customer is live, and refuses
+    /// on any no, yes or can't-tell, changing nothing; (2) it holds the order's names for the same customer under one
+    /// undo id, which the ledger keeps; (3) it checks again, and a refusal gives the names back with <c>Unhold</c>;
+    /// (4) it begins removal for every name in the claim store, then records "removal started"; (5) it removes what
+    /// each step recorded, last step first; (6) it finishes the undo for every name, so a corrected order can take
+    /// them back. A rerun repeats from the ledger with the same undo id. If the claim store says removal already
+    /// began (an earlier run died after step 4's calls but before the ledger heard), the first run's checks passed,
+    /// so the undo records "removal started" and carries on removing. A claim store that doesn't answer stops the
+    /// run with the outcome unknown, never read as a failure.
     /// </summary>
     /// <param name="orderKey">The order's key, such as <c>contoso@dev</c>.</param>
     /// <param name="actor">Who is running it, recorded with every step undone.</param>
@@ -164,52 +179,95 @@ public sealed class OnboardingRun
             OnboardingOrder order = OnboardingOrder.FromNormalised(stored.NormalisedOrder);
             List<(IOnboardingStep Step, OnboardingStepRecord Record)> active = Active(orderKey);
             List<string> notes = new List<string>();
+            string undoId = stored.UndoState is OnboardingUndoState.Holding or OnboardingUndoState.Removing && !string.IsNullOrEmpty(stored.UndoId)
+                ? stored.UndoId!
+                : Guid.NewGuid().ToString("N");
 
             if (stored.UndoState != OnboardingUndoState.Removing)
             {
-                // First check, before anything is held: most refusals hold nothing.
+                bool removalStarted = false;
+
+                // (1) First check, before anything is held: most refusals hold nothing.
                 Checked first = Check(order, active);
                 notes.AddRange(first.Notes);
                 if (first.Refusals.Count > 0)
                 {
-                    throw Refused(first);
+                    if (stored.UndoState != OnboardingUndoState.Holding)
+                    {
+                        throw Refused(first);
+                    }
+                    // A rerun of an undo that stopped while holding: give back what it held.
+                    removalStarted = GiveBackOrContinue(stored, order, active, actor, Refused(first).Message);
                 }
-                if (active.Count == 0)
+                if (!removalStarted && active.Count == 0)
                 {
                     return new OnboardingResult(Array.Empty<string>(), _steps.Select(step => step.Name).ToList(), null, null) { Notes = notes };
                 }
 
-                _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.Holding, Actor = actor });
-                List<string> held = new List<string>();
+                if (!removalStarted)
+                {
+                    // (2) Hold, recording the undo id first so a rerun repeats the same calls.
+                    stored = stored with { UndoState = OnboardingUndoState.Holding, Actor = actor, UndoId = undoId };
+                    _ledger.RecordOrder(stored);
+                    List<string> held = new List<string>();
+                    foreach ((IOnboardingStep step, OnboardingStepRecord record) in active)
+                    {
+                        if (step is INameHoldingStep holding)
+                        {
+                            NameUndoOutcome outcome = holding.HoldNames(order, record.Created, undoId);
+                            held.AddRange(outcome.Done);
+                            if (outcome.Problem == NameUndoProblem.Unknown)
+                            {
+                                throw Stopped(orderKey, step.Name, outcome.Detail);
+                            }
+                            if (outcome.Problem != NameUndoProblem.None)
+                            {
+                                removalStarted = GiveBackOrContinue(stored, order, active, actor, $"Nothing was undone. {step.Name}: {outcome.Detail}.");
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!removalStarted)
+                    {
+                        // (3) Second check, with the names held: a mark or a live source that arrived in between still refuses.
+                        Checked second = Check(order, active);
+                        if (second.Refusals.Count > 0)
+                        {
+                            removalStarted = GiveBackOrContinue(stored, order, active, actor, Refused(second).Message);
+                        }
+                    }
+
+                    notes.AddRange(held.Select(name => $"{name}: held for this customer."));
+                }
+
+                // (4) Begin removal in the claim store; from here Unhold is refused there. On a resumed removal this
+                // repeats, idempotently, for the names the earlier run didn't reach.
                 foreach ((IOnboardingStep step, OnboardingStepRecord record) in active)
                 {
                     if (step is INameHoldingStep holding)
                     {
-                        NameHoldOutcome outcome = holding.HoldNames(order, record.Created);
-                        held.AddRange(outcome.Held);
-                        if (outcome.Refusal is not null)
+                        NameUndoOutcome outcome = holding.BeginUndoRemoval(order, record.Created, undoId);
+                        if (outcome.Problem == NameUndoProblem.Unknown)
                         {
-                            UnholdAll(order, active);
-                            _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.None, Actor = actor });
-                            throw new OnboardingRefusedException($"Nothing was undone. {step.Name}: {outcome.Refusal}. Every name was given back.");
+                            throw Stopped(orderKey, step.Name, outcome.Detail);
+                        }
+                        if (outcome.Problem != NameUndoProblem.None)
+                        {
+                            if (removalStarted || GiveBackOrContinue(stored, order, active, actor, $"Nothing was undone. {step.Name}: {outcome.Detail}."))
+                            {
+                                throw new OnboardingRefusedException($"The undo of {orderKey} can't begin removing: {step.Name}: {outcome.Detail}. Nothing was removed; check the claims by hand.");
+                            }
                         }
                     }
                 }
 
-                // Second check, with the names held: a mark or a live source that arrived in between still refuses.
-                Checked second = Check(order, active);
-                if (second.Refusals.Count > 0)
-                {
-                    UnholdAll(order, active);
-                    _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.None, Actor = actor });
-                    throw new OnboardingRefusedException(Refused(second).Message + " Every name was given back.");
-                }
-
-                // The first removal is recorded before it happens: from here Unhold is refused.
-                _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.Removing, Actor = actor });
-                notes.AddRange(held.Select(name => $"{name}: held for this customer."));
+                // ...then the ledger records it before the first removal: from here the run never gives names back.
+                stored = stored with { UndoState = OnboardingUndoState.Removing, Actor = actor, UndoId = undoId };
+                _ledger.RecordOrder(stored);
             }
 
+            // (5) Remove, last step first.
             List<string> done = new List<string>();
             List<string> skipped = new List<string>();
             foreach (IOnboardingStep step in _steps.AsEnumerable().Reverse())
@@ -229,6 +287,20 @@ public sealed class OnboardingRun
                 catch (Exception ex)
                 {
                     return new OnboardingResult(done, skipped, step.Name, ex.Message) { Notes = notes };
+                }
+            }
+
+            // (6) Finish the undo for every name the order's steps claimed.
+            foreach (IOnboardingStep step in _steps)
+            {
+                OnboardingStepRecord? record = _ledger.Find(orderKey, step.Name);
+                if (record is not null && step is INameHoldingStep holding)
+                {
+                    NameUndoOutcome outcome = holding.FinishUndo(order, record.Created, undoId);
+                    if (outcome.Problem != NameUndoProblem.None)
+                    {
+                        return new OnboardingResult(done, skipped, step.Name, $"Everything was removed, but the undo couldn't be finished: {outcome.Detail}. Run undo again to finish it.") { Notes = notes };
+                    }
                 }
             }
             _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.Undone, Actor = actor });
@@ -309,19 +381,47 @@ public sealed class OnboardingRun
         return new Checked(refusals, notes);
     }
 
-    private List<string> UnholdAll(OnboardingOrder order, List<(IOnboardingStep Step, OnboardingStepRecord Record)> active)
+    private sealed record GiveBack(NameUndoProblem Problem, string? Detail, IReadOnlyList<string> Notes);
+
+    // Unholds every step's names; stops at the first that isn't given back.
+    private GiveBack GiveBackAll(OnboardingOrder order, List<(IOnboardingStep Step, OnboardingStepRecord Record)> active)
     {
         List<string> notes = new List<string>();
         foreach ((IOnboardingStep step, OnboardingStepRecord record) in active)
         {
             if (step is INameHoldingStep holding)
             {
-                holding.UnholdNames(order, record.Created);
+                NameUndoOutcome outcome = holding.UnholdNames(order, record.Created);
+                if (outcome.Problem != NameUndoProblem.None)
+                {
+                    return new GiveBack(outcome.Problem, $"{step.Name}: {outcome.Detail}", notes);
+                }
                 notes.Add($"{step.Name}: names given back.");
             }
         }
-        return notes;
+        return new GiveBack(NameUndoProblem.None, null, notes);
     }
+
+    // A refused undo gives the names back and throws <paramref name="refusal"/>. If the claim store says removal already
+    // began, an earlier run passed both checks and died before the ledger heard: returns true, and the undo carries on.
+    private bool GiveBackOrContinue(OnboardingOrderRecord stored, OnboardingOrder order, List<(IOnboardingStep Step, OnboardingStepRecord Record)> active, string actor, string refusal)
+    {
+        GiveBack giveBack = GiveBackAll(order, active);
+        switch (giveBack.Problem)
+        {
+            case NameUndoProblem.RemovalStarted:
+                return true;
+            case NameUndoProblem.None:
+                _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.None, Actor = actor, UndoId = null });
+                throw new OnboardingRefusedException(refusal + " Every name was given back.");
+            default:
+                // The ledger stays at holding, so apply or undo finishes giving back.
+                throw new OnboardingRefusedException($"{refusal} The names couldn't all be given back ({giveBack.Detail}); run apply or undo again to finish.");
+        }
+    }
+
+    private static OnboardingRefusedException Stopped(string orderKey, string step, string? detail) =>
+        new OnboardingRefusedException($"The undo of {orderKey} stopped: {step}: {detail}. Nothing was removed; run undo again to carry on, or apply to give the names back.");
 
     // The steps with something recorded and not yet undone, last step first.
     private List<(IOnboardingStep Step, OnboardingStepRecord Record)> Active(string orderKey)

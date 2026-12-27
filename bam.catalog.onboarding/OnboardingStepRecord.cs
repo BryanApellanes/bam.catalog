@@ -32,10 +32,10 @@ public enum OnboardingUndoState
     /// <summary>No undo is under way.</summary>
     None,
 
-    /// <summary>Undo is holding names and checking again; nothing is removed yet, so a refusal gives the names back.</summary>
+    /// <summary>Undo is holding names, checking again and beginning removal in the claim store; nothing is removed yet, so a refusal gives the names back unless the claim store says removal started.</summary>
     Holding,
 
-    /// <summary>Undo has started removing; from here the names stay held and only undo may continue.</summary>
+    /// <summary>Undo has started removing (recorded after every name's removal began in the claim store); from here the names stay held and only undo may continue.</summary>
     Removing,
 
     /// <summary>Undo finished. A corrected order for the same key may be applied.</summary>
@@ -48,4 +48,8 @@ public enum OnboardingUndoState
 /// <param name="NormalisedOrder">The order's <see cref="OnboardingOrder.Normalised"/> text.</param>
 /// <param name="Actor">Who last applied or undid it: the owner's account id.</param>
 /// <param name="UndoState">Where an undo stands.</param>
-public sealed record OnboardingOrderRecord(string OrderKey, string ContentHash, string NormalisedOrder, string Actor, OnboardingUndoState UndoState);
+public sealed record OnboardingOrderRecord(string OrderKey, string ContentHash, string NormalisedOrder, string Actor, OnboardingUndoState UndoState)
+{
+    /// <summary>The undo under way: the id every claim-store call of one undo carries, so a rerun repeats the same calls. Null when none is under way.</summary>
+    public string? UndoId { get; init; }
+}

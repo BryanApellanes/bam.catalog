@@ -48,7 +48,7 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
         OnboardingOrderData? existing = OrderRows(record.OrderKey).FirstOrDefault();
         if (existing is null)
         {
-            if (_repository.Create(new OnboardingOrderData { OrderKey = record.OrderKey, ContentHash = record.ContentHash, NormalisedOrder = record.NormalisedOrder, Actor = record.Actor, UndoState = record.UndoState.ToString() }) is null)
+            if (_repository.Create(new OnboardingOrderData { OrderKey = record.OrderKey, ContentHash = record.ContentHash, NormalisedOrder = record.NormalisedOrder, Actor = record.Actor, UndoState = record.UndoState.ToString(), UndoId = record.UndoId }) is null)
             {
                 throw new InvalidOperationException($"The store refused the order {record.OrderKey}: {_repository.LastException?.Message ?? "no reason given"}");
             }
@@ -58,6 +58,7 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
         existing.NormalisedOrder = record.NormalisedOrder;
         existing.Actor = record.Actor;
         existing.UndoState = record.UndoState.ToString();
+        existing.UndoId = record.UndoId;
         _repository.Update(existing);
     }
 
@@ -67,7 +68,7 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
         OnboardingOrderData? row = OrderRows(orderKey).FirstOrDefault();
         return row is null
             ? null
-            : new OnboardingOrderRecord(row.OrderKey, row.ContentHash ?? string.Empty, row.NormalisedOrder ?? string.Empty, row.Actor ?? string.Empty, Enum.TryParse(row.UndoState, out OnboardingUndoState state) ? state : OnboardingUndoState.None);
+            : new OnboardingOrderRecord(row.OrderKey, row.ContentHash ?? string.Empty, row.NormalisedOrder ?? string.Empty, row.Actor ?? string.Empty, Enum.TryParse(row.UndoState, out OnboardingUndoState state) ? state : OnboardingUndoState.None) { UndoId = string.IsNullOrEmpty(row.UndoId) ? null : row.UndoId };
     }
 
     private IEnumerable<OnboardingOrderData> OrderRows(string orderKey) =>

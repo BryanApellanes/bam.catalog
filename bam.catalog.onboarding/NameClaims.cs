@@ -108,8 +108,20 @@ internal enum NameClaimRefusal
     /// <summary>The calling service may not write this mark.</summary>
     MarkNotAllowed,
 
-    /// <summary>The claim store didn't answer. Never approved locally.</summary>
+    /// <summary>The claim store didn't answer, so the outcome is unknown: repeat the same call, or stop and report. Never assume it failed.</summary>
     Unreachable,
+
+    /// <summary>There is no claim on the name.</summary>
+    NotClaimed,
+
+    /// <summary>The tenant id isn't a valid one.</summary>
+    InvalidTenantId,
+
+    /// <summary>The member mark's acceptance wasn't refused, so its mark stays.</summary>
+    AcceptanceNotRefused,
+
+    /// <summary>The undo holding the name has started removing, so the name can't be given back.</summary>
+    UndoRemovalStarted,
 }
 
 // bam.protocol#356 (interface PR pending) replaces this
@@ -142,17 +154,38 @@ internal abstract record NameClaimResult
 }
 
 // bam.protocol#356 (interface PR pending) replaces this
+/// <summary>Who owns a name. Never null: <see cref="NoClaim"/> says there is no claim, which doesn't mean the name is free.</summary>
+internal abstract record NameOwnerResult
+{
+    private NameOwnerResult()
+    {
+    }
+
+    /// <summary>The name has a claim.</summary>
+    /// <param name="Claim">The claim.</param>
+    internal sealed record Found(NameClaim Claim) : NameOwnerResult;
+
+    /// <summary>There is no claim. The name may still be reserved, retired or held by an organization.</summary>
+    internal sealed record NoClaim : NameOwnerResult;
+
+    /// <summary>The store didn't say.</summary>
+    /// <param name="Reason">Why (<see cref="NameClaimRefusal.Unreachable"/>: the answer is unknown).</param>
+    internal sealed record Refused(NameClaimRefusal Reason) : NameOwnerResult;
+}
+
+// bam.protocol#356 (interface PR pending) replaces this
 /// <summary>
 /// The one claim store for organization and brand names (threeheadz-tracker#94, revision 13, Name claims). Each call
-/// is one conditional write, atomic on its own, and its result says whether it applied.
+/// is one conditional write, atomic on its own, and its result says whether it applied. Every write is idempotent for the
+/// same tenant, order and undo, answering <see cref="NameClaimResult.Applied"/> with the current row.
 /// </summary>
 internal interface INameClaims
 {
     /// <summary>Claims a free (or released) name for a tenant and order.</summary>
     Task<NameClaimResult> ClaimAsync(string name, NameKind kind, string tenantId, string orderKey, CancellationToken cancellationToken = default);
 
-    /// <summary>The claim on a name, or null when there is none.</summary>
-    Task<NameClaim?> OwnerAsync(string name, CancellationToken cancellationToken = default);
+    /// <summary>The claim on a name, never null.</summary>
+    Task<NameOwnerResult> OwnerAsync(string name, CancellationToken cancellationToken = default);
 
     /// <summary>Marks a name live before the caller's live event takes effect.</summary>
     Task<NameClaimResult> MarkLiveAsync(string name, string tenantId, NameMark mark, string? acceptanceId = null, CancellationToken cancellationToken = default);
@@ -160,10 +193,16 @@ internal interface INameClaims
     /// <summary>Removes the member mark one refused acceptance wrote.</summary>
     Task<NameClaimResult> RemoveMemberMarkAsync(string name, string tenantId, string acceptanceId, CancellationToken cancellationToken = default);
 
-    /// <summary>Holds a name for the same customer: only for that tenant and order, with no mark but published.</summary>
-    Task<NameClaimResult> HoldAsync(string name, string tenantId, string orderKey, CancellationToken cancellationToken = default);
+    /// <summary>Holds a name for the same customer: only for that tenant and order, with no mark but published. The held row records <paramref name="undoId"/>.</summary>
+    Task<NameClaimResult> HoldAsync(string name, string tenantId, string orderKey, string undoId, CancellationToken cancellationToken = default);
 
-    /// <summary>Gives a held name back to the same tenant and order, keeping its marks.</summary>
+    /// <summary>Says the undo holding the name has started removing: from here Unhold is refused with <see cref="NameClaimRefusal.UndoRemovalStarted"/>. Idempotent.</summary>
+    Task<NameClaimResult> BeginUndoRemovalAsync(string name, string undoId, CancellationToken cancellationToken = default);
+
+    /// <summary>Says the undo holding the name has finished. Until then Reclaim and Release are refused with <see cref="NameClaimRefusal.UndoUnfinished"/>. Idempotent.</summary>
+    Task<NameClaimResult> FinishUndoAsync(string name, string undoId, CancellationToken cancellationToken = default);
+
+    /// <summary>Gives a held name back to the same tenant and order, keeping its marks; refused once its undo started removing.</summary>
     Task<NameClaimResult> UnholdAsync(string name, string tenantId, string orderKey, CancellationToken cancellationToken = default);
 
     /// <summary>Takes back a name held for the order a corrected order corrects, with a new tenant.</summary>

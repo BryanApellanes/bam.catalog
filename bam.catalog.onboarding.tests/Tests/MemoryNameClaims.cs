@@ -1,18 +1,23 @@
 namespace Bam.Catalog.Onboarding.Tests;
 
-// bam.protocol#356 (interface PR pending) replaces this: a test double of the pinned INameClaims contract, kept to its
-// rules so the steps are tested against the behaviour framework will ship.
+// bam.protocol#356 (interface PR pending) replaces this: a test double of the pinned INameClaims contract (shape from
+// bam.protocol#361), kept to its rules so the steps are tested against the behaviour framework will ship.
 /// <summary>
-/// An in-memory claim store. Each call is one conditional write under one lock. Hold applies only for that tenant and
-/// order with no mark but published; release only with no marks; reclaim only while held for the order it corrects;
-/// unhold only while held by the same tenant and order, back to claimed with its marks, and idempotent. An unreachable
-/// store refuses with <see cref="NameClaimRefusal.Unreachable"/> and never throws.
+/// An in-memory claim store. Each call is one conditional write under one lock, idempotent for the same tenant, order
+/// and undo. Hold applies only for that tenant and order with no mark but published, and records its undo; once that
+/// undo begins removing, Unhold is refused with <see cref="NameClaimRefusal.UndoRemovalStarted"/>, and until it
+/// finishes, Reclaim and Release are refused with <see cref="NameClaimRefusal.UndoUnfinished"/>. Release applies only
+/// with no marks; reclaim only while held for the order it corrects; unhold only while held by the same tenant and
+/// order, back to claimed with its marks. An unreachable store refuses with <see cref="NameClaimRefusal.Unreachable"/>
+/// and never throws.
 /// </summary>
 internal sealed class MemoryNameClaims : INameClaims
 {
     private readonly object _lock = new object();
     private readonly Dictionary<string, NameClaim> _claims = new Dictionary<string, NameClaim>(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _reserved = new Dictionary<string, string>(StringComparer.Ordinal);
+    private readonly Dictionary<string, NameUndo> _undos = new Dictionary<string, NameUndo>(StringComparer.Ordinal);
+    private string? _crashAfter;
 
     /// <summary>When true, every call answers as a store that can't be reached.</summary>
     public bool Unreachable { get; set; }
@@ -25,6 +30,12 @@ internal sealed class MemoryNameClaims : INameClaims
 
     /// <summary>Keeps a name for one order (a customer promised it before their level has organizations).</summary>
     public void Reserve(string name, string forOrderKey) => _reserved[name] = forOrderKey;
+
+    /// <summary>
+    /// The next call whose "Method name" starts with <paramref name="call"/> applies, then throws, as if the process
+    /// running it died before it heard the answer.
+    /// </summary>
+    public void CrashAfter(string call) => _crashAfter = call;
 
     /// <summary>Puts a claim in place directly, as a test's starting state.</summary>
     public void Put(NameClaim claim)
@@ -44,12 +55,25 @@ internal sealed class MemoryNameClaims : INameClaims
         }
     }
 
+    /// <summary>The undo recorded on a name, or null.</summary>
+    public NameUndo? UndoOf(string name)
+    {
+        lock (_lock)
+        {
+            return _undos.TryGetValue(name, out NameUndo? undo) ? undo : null;
+        }
+    }
+
     public Task<NameClaimResult> ClaimAsync(string name, NameKind kind, string tenantId, string orderKey, CancellationToken cancellationToken = default) =>
         Write("Claim " + name, () =>
         {
             if (!HostLabel.TryParse(name, out _))
             {
                 return Refuse(NameClaimRefusal.InvalidName, null);
+            }
+            if (string.IsNullOrWhiteSpace(tenantId))
+            {
+                return Refuse(NameClaimRefusal.InvalidTenantId, null);
             }
             if (_reserved.TryGetValue(name, out string? keptFor) && keptFor != orderKey)
             {
@@ -64,27 +88,37 @@ internal sealed class MemoryNameClaims : INameClaims
                     case NameClaimState.Held:
                         return Refuse(NameClaimRefusal.Held, current);
                     case NameClaimState.Claimed:
-                        return Refuse(NameClaimRefusal.AlreadyClaimed, current);
+                        return current.TenantId == tenantId && current.OrderKey == orderKey
+                            ? new NameClaimResult.Applied(current)
+                            : Refuse(NameClaimRefusal.AlreadyClaimed, current);
                 }
             }
             // A free name is one insert; a released one is one conditional update.
+            _undos.Remove(name);
             return Set(new NameClaim(name, kind, tenantId, orderKey, NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), DateTime.UtcNow));
         });
 
-    public Task<NameClaim?> OwnerAsync(string name, CancellationToken cancellationToken = default)
+    public Task<NameOwnerResult> OwnerAsync(string name, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
             Calls.Add("Owner " + name);
-            // The contract has no refusal here; an unreachable store gives no claim, and every caller fails closed on that.
-            return Task.FromResult(Unreachable ? null : (_claims.TryGetValue(name, out NameClaim? claim) ? claim : null));
+            if (Unreachable)
+            {
+                return Task.FromResult<NameOwnerResult>(new NameOwnerResult.Refused(NameClaimRefusal.Unreachable));
+            }
+            return Task.FromResult<NameOwnerResult>(_claims.TryGetValue(name, out NameClaim? claim) ? new NameOwnerResult.Found(claim) : new NameOwnerResult.NoClaim());
         }
     }
 
     public Task<NameClaimResult> MarkLiveAsync(string name, string tenantId, NameMark mark, string? acceptanceId = null, CancellationToken cancellationToken = default) =>
         Write("MarkLive " + name, () =>
         {
-            if (!_claims.TryGetValue(name, out NameClaim? current) || current.TenantId != tenantId)
+            if (!_claims.TryGetValue(name, out NameClaim? current))
+            {
+                return Refuse(NameClaimRefusal.NotClaimed, null);
+            }
+            if (current.TenantId != tenantId)
             {
                 return Refuse(NameClaimRefusal.NotOwner, current);
             }
@@ -94,7 +128,11 @@ internal sealed class MemoryNameClaims : INameClaims
             }
             if (current.State != NameClaimState.Claimed)
             {
-                return Refuse(current.State == NameClaimState.Retired ? NameClaimRefusal.Retired : NameClaimRefusal.NotOwner, current);
+                return Refuse(current.State == NameClaimState.Retired ? NameClaimRefusal.Retired : NameClaimRefusal.NotClaimed, current);
+            }
+            if (current.Marks.Any(entry => entry.Mark == mark && entry.AcceptanceId == acceptanceId))
+            {
+                return new NameClaimResult.Applied(current);
             }
             List<NameMarkEntry> marks = current.Marks.ToList();
             marks.Add(new NameMarkEntry(mark, "test", acceptanceId, DateTime.UtcNow));
@@ -104,18 +142,26 @@ internal sealed class MemoryNameClaims : INameClaims
     public Task<NameClaimResult> RemoveMemberMarkAsync(string name, string tenantId, string acceptanceId, CancellationToken cancellationToken = default) =>
         Write("RemoveMemberMark " + name, () =>
         {
-            if (!_claims.TryGetValue(name, out NameClaim? current) || current.TenantId != tenantId)
+            if (!_claims.TryGetValue(name, out NameClaim? current))
+            {
+                return Refuse(NameClaimRefusal.NotClaimed, null);
+            }
+            if (current.TenantId != tenantId)
             {
                 return Refuse(NameClaimRefusal.NotOwner, current);
             }
             List<NameMarkEntry> marks = current.Marks.Where(entry => !(entry.Mark == NameMark.Member && entry.AcceptanceId == acceptanceId)).ToList();
-            return Set(current with { Marks = marks, UpdatedUtc = DateTime.UtcNow });
+            return marks.Count == current.Marks.Count ? new NameClaimResult.Applied(current) : Set(current with { Marks = marks, UpdatedUtc = DateTime.UtcNow });
         });
 
-    public Task<NameClaimResult> HoldAsync(string name, string tenantId, string orderKey, CancellationToken cancellationToken = default) =>
+    public Task<NameClaimResult> HoldAsync(string name, string tenantId, string orderKey, string undoId, CancellationToken cancellationToken = default) =>
         Write("Hold " + name, () =>
         {
-            if (!_claims.TryGetValue(name, out NameClaim? current) || current.TenantId != tenantId)
+            if (!_claims.TryGetValue(name, out NameClaim? current))
+            {
+                return Refuse(NameClaimRefusal.NotClaimed, null);
+            }
+            if (current.TenantId != tenantId)
             {
                 return Refuse(NameClaimRefusal.NotOwner, current);
             }
@@ -125,23 +171,82 @@ internal sealed class MemoryNameClaims : INameClaims
             }
             if (current.State == NameClaimState.Held)
             {
-                return new NameClaimResult.Applied(current);
+                // The same undo holding again is the same write; another undo can't take over the hold.
+                return _undos.TryGetValue(name, out NameUndo? holding) && holding.UndoId == undoId
+                    ? new NameClaimResult.Applied(current)
+                    : Refuse(NameClaimRefusal.Held, current);
             }
             if (current.State != NameClaimState.Claimed)
             {
-                return Refuse(NameClaimRefusal.NotOwner, current);
+                return Refuse(NameClaimRefusal.NotClaimed, current);
             }
             if (current.Marks.Any(entry => entry.Mark != NameMark.Published))
             {
                 return Refuse(NameClaimRefusal.HasMarks, current);
             }
+            _undos[name] = new NameUndo(undoId, false, false);
             return Set(current with { State = NameClaimState.Held, UpdatedUtc = DateTime.UtcNow });
+        });
+
+    public Task<NameClaimResult> BeginUndoRemovalAsync(string name, string undoId, CancellationToken cancellationToken = default) =>
+        Write("BeginUndoRemoval " + name, () =>
+        {
+            if (!_claims.TryGetValue(name, out NameClaim? current))
+            {
+                return Refuse(NameClaimRefusal.NotClaimed, null);
+            }
+            if (current.State != NameClaimState.Held || !_undos.TryGetValue(name, out NameUndo? undo))
+            {
+                return Refuse(NameClaimRefusal.NotHeld, current);
+            }
+            if (undo.UndoId != undoId)
+            {
+                return Refuse(NameClaimRefusal.WrongOrder, current);
+            }
+            if (undo.RemovalStarted)
+            {
+                return new NameClaimResult.Applied(current);
+            }
+            _undos[name] = undo with { RemovalStarted = true };
+            return Set(current with { UpdatedUtc = DateTime.UtcNow });
+        });
+
+    public Task<NameClaimResult> FinishUndoAsync(string name, string undoId, CancellationToken cancellationToken = default) =>
+        Write("FinishUndo " + name, () =>
+        {
+            if (!_claims.TryGetValue(name, out NameClaim? current))
+            {
+                return Refuse(NameClaimRefusal.NotClaimed, null);
+            }
+            if (!_undos.TryGetValue(name, out NameUndo? undo) || current.State != NameClaimState.Held)
+            {
+                return Refuse(NameClaimRefusal.NotHeld, current);
+            }
+            if (undo.UndoId != undoId)
+            {
+                return Refuse(NameClaimRefusal.WrongOrder, current);
+            }
+            if (!undo.RemovalStarted)
+            {
+                // An undo finishes only after it began removing.
+                return Refuse(NameClaimRefusal.UndoUnfinished, current);
+            }
+            if (undo.Finished)
+            {
+                return new NameClaimResult.Applied(current);
+            }
+            _undos[name] = undo with { Finished = true };
+            return Set(current with { UpdatedUtc = DateTime.UtcNow });
         });
 
     public Task<NameClaimResult> UnholdAsync(string name, string tenantId, string orderKey, CancellationToken cancellationToken = default) =>
         Write("Unhold " + name, () =>
         {
-            if (!_claims.TryGetValue(name, out NameClaim? current) || current.TenantId != tenantId)
+            if (!_claims.TryGetValue(name, out NameClaim? current))
+            {
+                return Refuse(NameClaimRefusal.NotClaimed, null);
+            }
+            if (current.TenantId != tenantId)
             {
                 return Refuse(NameClaimRefusal.NotOwner, current);
             }
@@ -157,13 +262,30 @@ internal sealed class MemoryNameClaims : INameClaims
             {
                 return Refuse(NameClaimRefusal.NotHeld, current);
             }
+            if (_undos.TryGetValue(name, out NameUndo? undo) && undo.RemovalStarted)
+            {
+                return Refuse(NameClaimRefusal.UndoRemovalStarted, current);
+            }
+            _undos.Remove(name);
             return Set(current with { State = NameClaimState.Claimed, UpdatedUtc = DateTime.UtcNow });
         });
 
     public Task<NameClaimResult> ReclaimAsync(string name, string correctsOrderKey, string newTenantId, string newOrderKey, CancellationToken cancellationToken = default) =>
         Write("Reclaim " + name, () =>
         {
-            if (!_claims.TryGetValue(name, out NameClaim? current) || current.State != NameClaimState.Held)
+            if (string.IsNullOrWhiteSpace(newTenantId))
+            {
+                return Refuse(NameClaimRefusal.InvalidTenantId, null);
+            }
+            if (!_claims.TryGetValue(name, out NameClaim? current))
+            {
+                return Refuse(NameClaimRefusal.NotClaimed, null);
+            }
+            if (current.State == NameClaimState.Claimed && current.TenantId == newTenantId && current.OrderKey == newOrderKey)
+            {
+                return new NameClaimResult.Applied(current);
+            }
+            if (current.State != NameClaimState.Held)
             {
                 return Refuse(NameClaimRefusal.NotHeld, current);
             }
@@ -171,13 +293,22 @@ internal sealed class MemoryNameClaims : INameClaims
             {
                 return Refuse(NameClaimRefusal.WrongOrder, current);
             }
+            if (_undos.TryGetValue(name, out NameUndo? undo) && !undo.Finished)
+            {
+                return Refuse(NameClaimRefusal.UndoUnfinished, current);
+            }
+            _undos.Remove(name);
             return Set(current with { TenantId = newTenantId, OrderKey = newOrderKey, State = NameClaimState.Claimed, UpdatedUtc = DateTime.UtcNow });
         });
 
     public Task<NameClaimResult> ReleaseAsync(string name, string tenantId, string orderKey, CancellationToken cancellationToken = default) =>
         Write("Release " + name, () =>
         {
-            if (!_claims.TryGetValue(name, out NameClaim? current) || current.TenantId != tenantId)
+            if (!_claims.TryGetValue(name, out NameClaim? current))
+            {
+                return Refuse(NameClaimRefusal.NotClaimed, null);
+            }
+            if (current.TenantId != tenantId)
             {
                 return Refuse(NameClaimRefusal.NotOwner, current);
             }
@@ -185,10 +316,19 @@ internal sealed class MemoryNameClaims : INameClaims
             {
                 return Refuse(NameClaimRefusal.WrongOrder, current);
             }
+            if (current.State == NameClaimState.Released)
+            {
+                return new NameClaimResult.Applied(current);
+            }
             if (current.Marks.Count > 0)
             {
                 return Refuse(NameClaimRefusal.HasMarks, current);
             }
+            if (_undos.TryGetValue(name, out NameUndo? undo) && !undo.Finished)
+            {
+                return Refuse(NameClaimRefusal.UndoUnfinished, current);
+            }
+            _undos.Remove(name);
             return Set(current with { State = NameClaimState.Released, UpdatedUtc = DateTime.UtcNow });
         });
 
@@ -197,7 +337,13 @@ internal sealed class MemoryNameClaims : INameClaims
         lock (_lock)
         {
             Calls.Add(call);
-            return Task.FromResult(Unreachable ? new NameClaimResult.Refused(NameClaimRefusal.Unreachable, null) : change());
+            NameClaimResult result = Unreachable ? new NameClaimResult.Refused(NameClaimRefusal.Unreachable, null) : change();
+            if (_crashAfter is not null && call.StartsWith(_crashAfter, StringComparison.Ordinal))
+            {
+                _crashAfter = null;
+                throw new InvalidOperationException($"The run died after {call}.");
+            }
+            return Task.FromResult(result);
         }
     }
 
@@ -210,3 +356,9 @@ internal sealed class MemoryNameClaims : INameClaims
 
     private static NameClaimResult Refuse(NameClaimRefusal reason, NameClaim? current) => new NameClaimResult.Refused(reason, current);
 }
+
+/// <summary>The undo the double records on a held name.</summary>
+/// <param name="UndoId">The undo holding the name.</param>
+/// <param name="RemovalStarted">Whether it began removing.</param>
+/// <param name="Finished">Whether it finished.</param>
+internal sealed record NameUndo(string UndoId, bool RemovalStarted, bool Finished);

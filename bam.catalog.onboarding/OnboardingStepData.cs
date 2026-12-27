@@ -51,4 +51,7 @@ public class OnboardingOrderData : KeyedAuditRepoData
 
     /// <summary>The <see cref="OnboardingUndoState"/>, by name.</summary>
     public string UndoState { get; set; } = string.Empty;
+
+    /// <summary>The undo under way, or null.</summary>
+    public string? UndoId { get; set; }
 }

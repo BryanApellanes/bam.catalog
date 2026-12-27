@@ -196,9 +196,9 @@ public class ClaimFlowShould : UnitTestMenuContainer
             OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
             run.Apply(ContosoWithBrand, "owner");
             string tenant = claims.Peek("contoso")!.TenantId;
-            claims.HoldAsync("seattlesbest", tenant, ContosoWithBrand.Key).GetAwaiter().GetResult();
-            claims.HoldAsync("contoso", tenant, ContosoWithBrand.Key).GetAwaiter().GetResult();
-            ledger.RecordOrder(ledger.FindOrder(ContosoWithBrand.Key)! with { UndoState = OnboardingUndoState.Holding });
+            claims.HoldAsync("seattlesbest", tenant, ContosoWithBrand.Key, "u1").GetAwaiter().GetResult();
+            claims.HoldAsync("contoso", tenant, ContosoWithBrand.Key, "u1").GetAwaiter().GetResult();
+            ledger.RecordOrder(ledger.FindOrder(ContosoWithBrand.Key)! with { UndoState = OnboardingUndoState.Holding, UndoId = "u1" });
             OnboardingResult applied = run.Apply(ContosoWithBrand, "owner");
             return new CrashOutcome(applied, claims.Peek("contoso")!.State, claims.Peek("seattlesbest")!.State, claims.Peek("contoso")!.TenantId == tenant, ledger.FindOrder(ContosoWithBrand.Key)?.UndoState);
         })
@@ -322,7 +322,7 @@ public class ClaimFlowShould : UnitTestMenuContainer
             ProfileManager profiles = new ProfileManager(new EncryptedProfileRepository(store));
             MemoryNameClaims claims = new MemoryNameClaims { Unreachable = true };
             OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
-            OnboardingResult applied = run.Apply(Contoso, "owner");
+            string applied = OnboardingStores.Catch(() => run.Apply(Contoso, "owner"));
             bool nothingMade = profiles.FindOrganizationByHandle("contoso") is null && store.RetrieveAll<ListingAnswerData>().Count() == 0;
 
             OnboardingOrder northwind = Contoso with { OrganizationHandle = "northwind", Name = "Northwind" };
@@ -335,9 +335,9 @@ public class ClaimFlowShould : UnitTestMenuContainer
         .TheTest
         .ShouldPass<UnreachableOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"the claim is refused, never approved locally ({outcome.Applied.FailedStep}: {outcome.Applied.Failure})", outcome.Applied.FailedStep == "organization" && outcome.Applied.Failure == "contoso couldn't be claimed: the claim store didn't answer.");
+            because.ItsTrue($"the order is refused before anything is written, never approved locally ({outcome.Applied})", outcome.Applied == "OnboardingRefusedException: The name claims couldn't say who owns contoso (the claim store didn't answer); nothing was written. Try again.");
             because.ItsTrue("so no organization or answer was made", outcome.NothingMade);
-            because.ItsTrue($"an undo that can't confirm its claims is refused ({outcome.Undo})", outcome.Undo.StartsWith("OnboardingRefusedException: Nothing was undone.", StringComparison.Ordinal) && outcome.Undo.Contains("organization: it can't confirm it made northwind: there is no claim", StringComparison.Ordinal));
+            because.ItsTrue($"an undo that can't confirm its claims is refused ({outcome.Undo})", outcome.Undo.StartsWith("OnboardingRefusedException: Nothing was undone.", StringComparison.Ordinal) && outcome.Undo.Contains("organization: the name claims didn't answer for northwind", StringComparison.Ordinal));
             because.ItsTrue("and removes nothing", outcome.NorthwindKept);
         })
         .SoBeHappy()
@@ -384,5 +384,5 @@ public class ClaimFlowShould : UnitTestMenuContainer
 
     private sealed record RetiredOutcome(string Corrected, int ClaimWrites);
 
-    private sealed record UnreachableOutcome(OnboardingResult Applied, bool NothingMade, string Undo, bool NorthwindKept);
+    private sealed record UnreachableOutcome(string Applied, bool NothingMade, string Undo, bool NorthwindKept);
 }
