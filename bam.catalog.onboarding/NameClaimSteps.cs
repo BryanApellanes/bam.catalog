@@ -10,9 +10,10 @@ internal static class OnboardingCreated
     /// <summary>A name a step claimed (or adopted, or reclaimed).</summary>
     public const string ClaimPrefix = "claim:";
 
-    /// <summary>The tenant id recorded in <paramref name="created"/>, or null.</summary>
+    /// <summary>The tenant id recorded in <paramref name="created"/>, or null. When a resumed step chose a new one (its
+    /// first attempt's claim never landed), the last recorded is the one it worked under.</summary>
     public static string? Tenant(IEnumerable<string> created) =>
-        Values(created, TenantPrefix).FirstOrDefault();
+        Values(created, TenantPrefix).LastOrDefault();
 
     /// <summary>The values recorded with one prefix.</summary>
     public static IEnumerable<string> Values(IEnumerable<string> created, string prefix) =>
@@ -44,21 +45,65 @@ internal sealed record NameUndoOutcome(IReadOnlyList<string> Done, NameUndoProbl
 /// <summary>
 /// A step whose names undo holds before it removes anything (threeheadz-tracker#94, revision 13, Changing and removing
 /// customers): hold, then begin removal, then finish, each carrying the undo's id, or give back with <c>Unhold</c> when
-/// the undo is refused. Kept off <see cref="IOnboardingStep"/>, whose members the design fixes.
+/// the undo is refused. Kept off <see cref="IOnboardingStep"/>, whose members the design fixes. Every call reads the
+/// claim store first and acts only on names it shows as this order's, so a name a stopped step never claimed is left
+/// alone, and a name an earlier undo holds is never finished by this one.
 /// </summary>
 internal interface INameHoldingStep
 {
-    /// <summary>Holds every name the step claimed, for the same tenant and order, recording <paramref name="undoId"/>.</summary>
-    NameUndoOutcome HoldNames(OnboardingOrder order, IReadOnlyList<string> created, string undoId);
+    /// <summary>
+    /// Whether undo may run, as <see cref="IOnboardingStep.CanUndo"/>. <paramref name="confirmed"/> is false when the
+    /// step's record isn't <see cref="OnboardingStepStatus.Applied"/>: it may name a claim the step meant to make and
+    /// never did, so a name the claim store shows as no claim, or as another order's, is left alone instead of refused.
+    /// </summary>
+    string? CanUndo(OnboardingOrder order, IReadOnlyList<string> created, bool confirmed);
 
-    /// <summary>Says removal began for every held name: from here Unhold is refused.</summary>
+    /// <summary>Holds every name the step claimed that the claim store shows as this tenant's and order's, recording <paramref name="undoId"/>.</summary>
+    NameUndoOutcome HoldNames(OnboardingOrder order, IReadOnlyList<string> created, bool confirmed, string undoId);
+
+    /// <summary>Says removal began for every name this undo holds: from here Unhold is refused.</summary>
     NameUndoOutcome BeginUndoRemoval(OnboardingOrder order, IReadOnlyList<string> created, string undoId);
 
-    /// <summary>Says the undo finished for every held name: from here a corrected order may reclaim them.</summary>
+    /// <summary>Says the undo finished for every name this undo holds, and no other: from here a corrected order may reclaim them.</summary>
     NameUndoOutcome FinishUndo(OnboardingOrder order, IReadOnlyList<string> created, string undoId);
 
-    /// <summary>Gives every held name back to the same tenant and order, keeping its marks. Idempotent.</summary>
+    /// <summary>Gives every name held for this tenant and order back, keeping its marks. Idempotent.</summary>
     NameUndoOutcome UnholdNames(OnboardingOrder order, IReadOnlyList<string> created);
+}
+
+/// <summary>
+/// A step that records, in the ledger, what it's about to make before it makes it, so a run that stops part-way still
+/// leaves undo a record of everything that may exist (bam.catalog#7 review). Kept off <see cref="IOnboardingStep"/>,
+/// whose members the design fixes.
+/// </summary>
+internal interface IJournaledStep
+{
+    /// <summary>Applies the order as <see cref="IOnboardingStep.Apply"/>, telling <paramref name="journal"/> each item before writing it.</summary>
+    IReadOnlyList<string> Apply(OnboardingOrder order, bool resuming, IOnboardingJournal journal);
+}
+
+/// <summary>Where a step records what it's about to make. Each call is stored before it returns, and throws if the store refuses.</summary>
+internal interface IOnboardingJournal
+{
+    /// <summary>Records that the step is about to make <paramref name="items"/>.</summary>
+    void Intend(params string[] items);
+}
+
+/// <summary>A journal that records nothing, for a step applied outside a run.</summary>
+internal sealed class NoJournal : IOnboardingJournal
+{
+    public static NoJournal Instance { get; } = new NoJournal();
+
+    public void Intend(params string[] items)
+    {
+    }
+}
+
+/// <summary>A step with something to say after its undo, such as work left for release-ops.</summary>
+internal interface IUndoNotes
+{
+    /// <summary>What the undo of <paramref name="created"/> leaves for someone else to do.</summary>
+    IReadOnlyList<string> UndoNotes(OnboardingOrder order, IReadOnlyList<string> created);
 }
 
 /// <summary>How a step will come to own a name.</summary>
@@ -104,7 +149,13 @@ internal static class NameClaimSteps
         }
         if (claim.State == NameClaimState.Held)
         {
-            if (!string.IsNullOrWhiteSpace(order.Corrects) && claim.OrderKey == order.Corrects)
+            bool correcting = !string.IsNullOrWhiteSpace(order.Corrects) && claim.OrderKey == order.Corrects;
+            if ((correcting || claim.OrderKey == order.Key) && claim.Undo?.Stage != NameUndoStage.Finished)
+            {
+                // Only that undo, or an apply of the same order, may touch the name until the undo finishes.
+                throw new OnboardingRefusedException($"{name} is held for {claim.OrderKey} by an undo that hasn't finished. Finish the undo first: run undo {claim.OrderKey} again.");
+            }
+            if (correcting)
             {
                 return new ClaimPlan(name, ClaimPlanKind.Reclaim, claim);
             }
@@ -144,38 +195,36 @@ internal static class NameClaimSteps
         return result is NameClaimResult.Refused refused ? $"{plan.Name} couldn't be claimed: {Reason(refused.Reason)}." : null;
     }
 
-    /// <summary>Whether undo may run for these names: each still this tenant's and order's, with no mark but published.</summary>
-    public static string? CanUndo(INameClaims claims, OnboardingOrder order, IReadOnlyList<string> created)
+    /// <summary>
+    /// Whether undo may run for these names: each still this tenant's and order's, with no mark but published. When the
+    /// record isn't <paramref name="confirmed"/>, a name the claim store shows as no claim or as someone else's was
+    /// never made by this order and is left alone. A claim store that doesn't answer refuses.
+    /// </summary>
+    public static string? CanUndo(INameClaims claims, OnboardingOrder order, IReadOnlyList<string> created, bool confirmed)
     {
         string? tenantId = OnboardingCreated.Tenant(created);
         List<string> reasons = new List<string>();
         foreach (string name in OnboardingCreated.Values(created, OnboardingCreated.ClaimPrefix))
         {
-            NameOwnerResult owner;
-            try
-            {
-                owner = Repeat(() => claims.OwnerAsync(name), result => result is NameOwnerResult.Refused { Reason: NameClaimRefusal.Unreachable });
-            }
-            catch (Exception)
+            NameClaim? claim;
+            if (!TryRead(claims, name, out claim))
             {
                 reasons.Add($"the name claims didn't answer for {name}");
                 continue;
             }
-            if (owner is NameOwnerResult.Refused)
+            if (!IsOrders(claim, tenantId, order))
             {
-                reasons.Add($"the name claims didn't answer for {name}");
+                if (confirmed)
+                {
+                    reasons.Add(claim is null
+                        ? $"it can't confirm it made {name}: there is no claim"
+                        : claim.TenantId != tenantId || claim.OrderKey != order.Key
+                            ? $"it can't confirm it made {name}: the claim belongs to another order"
+                            : $"it can't confirm it made {name}: the claim is {claim.State.ToString().ToLowerInvariant()}");
+                }
                 continue;
             }
-            NameClaim? claim = owner is NameOwnerResult.Found found ? found.Claim : null;
-            if (claim is null)
-            {
-                reasons.Add($"it can't confirm it made {name}: there is no claim");
-            }
-            else if (claim.TenantId != tenantId || claim.OrderKey != order.Key)
-            {
-                reasons.Add($"it can't confirm it made {name}: the claim belongs to another order");
-            }
-            else if (claim.Marks.Any(mark => mark.Mark != NameMark.Published))
+            if (claim!.Marks.Any(mark => mark.Mark != NameMark.Published))
             {
                 reasons.Add($"{name} carries a live mark ({string.Join(", ", claim.Marks.Where(mark => mark.Mark != NameMark.Published).Select(mark => mark.Mark.ToString().ToLowerInvariant()).Distinct())})");
             }
@@ -183,26 +232,26 @@ internal static class NameClaimSteps
         return reasons.Count == 0 ? null : string.Join("; ", reasons);
     }
 
-    /// <summary>Holds every name in <paramref name="created"/> for its tenant and this order, recording the undo.</summary>
-    public static NameUndoOutcome Hold(INameClaims claims, OnboardingOrder order, IReadOnlyList<string> created, string undoId)
+    /// <summary>Holds every name in <paramref name="created"/> the claim store shows as its tenant's and this order's (every name, when <paramref name="confirmed"/>), recording the undo.</summary>
+    public static NameUndoOutcome Hold(INameClaims claims, OnboardingOrder order, IReadOnlyList<string> created, bool confirmed, string undoId)
     {
         string tenantId = OnboardingCreated.Tenant(created) ?? string.Empty;
-        return EachName(created, "held", name => claims.HoldAsync(name, tenantId, order.Key, undoId));
+        return EachName(claims, created, claim => confirmed || IsOrders(claim, tenantId, order), "held", name => claims.HoldAsync(name, tenantId, order.Key, undoId));
     }
 
-    /// <summary>Says removal began for every name in <paramref name="created"/>.</summary>
+    /// <summary>Says removal began for every name in <paramref name="created"/> that this undo holds.</summary>
     public static NameUndoOutcome BeginUndoRemoval(INameClaims claims, IReadOnlyList<string> created, string undoId) =>
-        EachName(created, "marked as removing", name => claims.BeginUndoRemovalAsync(name, undoId));
+        EachName(claims, created, claim => HeldBy(claim, undoId), "marked as removing", name => claims.BeginUndoRemovalAsync(name, undoId));
 
-    /// <summary>Says the undo finished for every name in <paramref name="created"/>.</summary>
+    /// <summary>Says the undo finished for every name in <paramref name="created"/> that this undo holds, and no other.</summary>
     public static NameUndoOutcome FinishUndo(INameClaims claims, IReadOnlyList<string> created, string undoId) =>
-        EachName(created, "marked as undone", name => claims.FinishUndoAsync(name, undoId));
+        EachName(claims, created, claim => HeldBy(claim, undoId), "marked as undone", name => claims.FinishUndoAsync(name, undoId));
 
-    /// <summary>Gives every name in <paramref name="created"/> back to its tenant and this order.</summary>
+    /// <summary>Gives every name in <paramref name="created"/> that is its tenant's and this order's back.</summary>
     public static NameUndoOutcome Unhold(INameClaims claims, OnboardingOrder order, IReadOnlyList<string> created)
     {
         string tenantId = OnboardingCreated.Tenant(created) ?? string.Empty;
-        return EachName(created, "given back", name => claims.UnholdAsync(name, tenantId, order.Key));
+        return EachName(claims, created, claim => IsOrders(claim, tenantId, order), "given back", name => claims.UnholdAsync(name, tenantId, order.Key));
     }
 
     /// <summary>The claim this order holds on a name, or null (also when the store didn't say).</summary>
@@ -215,12 +264,18 @@ internal static class NameClaimSteps
     /// <summary>How many times a call the claim store didn't answer is made in all before the run stops and reports.</summary>
     public const int Attempts = 3;
 
-    // One call per claimed name; Unreachable repeats the same call (every write is idempotent), and is never read as a refusal.
-    private static NameUndoOutcome EachName(IReadOnlyList<string> created, string verb, Func<string, Task<NameClaimResult>> call)
+    // One call per claimed name the claim store shows as selected; Unreachable repeats the same call (every write is
+    // idempotent), and is never read as a refusal. When the read itself isn't answered, the call is made anyway: each
+    // is conditional, so the store refuses a name that isn't the caller's, and an unanswered call reports unknown.
+    private static NameUndoOutcome EachName(INameClaims claims, IReadOnlyList<string> created, Func<NameClaim?, bool> selected, string verb, Func<string, Task<NameClaimResult>> call)
     {
         List<string> done = new List<string>();
         foreach (string name in OnboardingCreated.Values(created, OnboardingCreated.ClaimPrefix))
         {
+            if (TryRead(claims, name, out NameClaim? current) && !selected(current))
+            {
+                continue;
+            }
             NameClaimResult result = Repeat(() => call(name), answer => answer is NameClaimResult.Refused { Reason: NameClaimRefusal.Unreachable });
             if (result is NameClaimResult.Refused refused)
             {
@@ -235,6 +290,35 @@ internal static class NameClaimSteps
         }
         return new NameUndoOutcome(done, NameUndoProblem.None, null);
     }
+
+    // Reads a name's claim, repeating an unanswered read; false when there is no answer.
+    private static bool TryRead(INameClaims claims, string name, out NameClaim? claim)
+    {
+        claim = null;
+        NameOwnerResult owner;
+        try
+        {
+            owner = Repeat(() => claims.OwnerAsync(name), result => result is NameOwnerResult.Refused { Reason: NameClaimRefusal.Unreachable });
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        if (owner is NameOwnerResult.Refused)
+        {
+            return false;
+        }
+        claim = owner is NameOwnerResult.Found found ? found.Claim : null;
+        return true;
+    }
+
+    // The claim is this tenant's and order's, claimed or held.
+    private static bool IsOrders(NameClaim? claim, string? tenantId, OnboardingOrder order) =>
+        claim is not null && claim.State is NameClaimState.Claimed or NameClaimState.Held && claim.TenantId == tenantId && claim.OrderKey == order.Key;
+
+    // The claim is held by this undo.
+    private static bool HeldBy(NameClaim? claim, string undoId) =>
+        claim is not null && claim.State == NameClaimState.Held && claim.Undo?.UndoId == undoId;
 
     private static T Repeat<T>(Func<Task<T>> call, Func<T, bool> unanswered)
     {
@@ -271,9 +355,6 @@ internal static class NameClaimSteps
         NameClaimRefusal.UndoRemovalNotStarted => "its undo hasn't begun removing",
         _ => reason.ToString(),
     };
-
-    /// <summary>A new opaque tenant id, never derived from the name.</summary>
-    public static string NewTenantId() => Guid.NewGuid().ToString("N");
 
     // "Held since" is when the undo held the name: Begin and Finish change the row afterwards, so UpdatedUtc isn't it (bam.protocol#361 round 2).
     private static string Since(NameClaim claim) => (claim.Undo?.HeldUtc ?? claim.UpdatedUtc).ToString("yyyy-MM-dd HH:mm") + " UTC";

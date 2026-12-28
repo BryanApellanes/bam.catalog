@@ -15,9 +15,10 @@ namespace Bam.Catalog.Onboarding;
 /// <c>named-host</c>, an own domain on an <c>application</c> application or under one of our domains, and any own
 /// domain on an unlisted order. The listing answer that counts is the stored one (a missing answer means unlisted),
 /// and unlisted wins over the order. Undo removes only the hosts and proofs this step recorded, and only while they
-/// still belong to the organization's tenant.
+/// still belong to the organization's tenant, and its result's notes list the customer-domain blocks the release step
+/// must remove.
 /// </summary>
-public sealed class HostStep : IOnboardingStep
+public sealed class HostStep : IOnboardingStep, IJournaledStep, IUndoNotes
 {
     /// <summary>The prefix of a host this step added.</summary>
     public const string CreatedPrefix = "host:";
@@ -110,7 +111,12 @@ public sealed class HostStep : IOnboardingStep
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<string> Apply(OnboardingOrder order, bool resuming)
+    public IReadOnlyList<string> Apply(OnboardingOrder order, bool resuming) => Apply(order, resuming, NoJournal.Instance);
+
+    /// <inheritdoc />
+    IReadOnlyList<string> IJournaledStep.Apply(OnboardingOrder order, bool resuming, IOnboardingJournal journal) => Apply(order, resuming, journal);
+
+    private IReadOnlyList<string> Apply(OnboardingOrder order, bool resuming, IOnboardingJournal journal)
     {
         List<string> created = new List<string>();
         NameClaim? claim = NameClaimSteps.OwnedByOrder(_claims, order.OrganizationHandle, order);
@@ -120,6 +126,7 @@ public sealed class HostStep : IOnboardingStep
         }
         string tenantId = claim.TenantId;
         HostPlan plan = Plan(order, Listed(order, tenantId));
+        journal.Intend(OnboardingCreated.TenantPrefix + tenantId);
         created.Add(OnboardingCreated.TenantPrefix + tenantId);
         foreach (PlannedHost host in plan.Hosts)
         {
@@ -137,6 +144,7 @@ public sealed class HostStep : IOnboardingStep
                 }
                 continue;
             }
+            journal.Intend(CreatedPrefix + host.Host);
             try
             {
                 _hosts.Add(new HostData
@@ -166,6 +174,7 @@ public sealed class HostStep : IOnboardingStep
                 }
                 continue;
             }
+            journal.Intend(ProofPrefix + proof.Host);
             try
             {
                 _proofs.Add(new DomainProofData
@@ -197,6 +206,7 @@ public sealed class HostStep : IOnboardingStep
         string? tenantId = OnboardingCreated.Tenant(created);
         foreach (string host in OnboardingCreated.Values(created, ProofPrefix).Reverse())
         {
+            // Throws when the store refuses; false means the proof was never issued (the step stopped first).
             _proofs.Remove(tenantId ?? string.Empty, host);
         }
         foreach (string host in OnboardingCreated.Values(created, CreatedPrefix).Reverse())
@@ -208,6 +218,14 @@ public sealed class HostStep : IOnboardingStep
             }
         }
     }
+
+    /// <inheritdoc />
+    /// <remarks>A customer's own domain may have a block in front of it once its proof succeeds (bam.sites#345); the
+    /// release step removes those, so undo names each one.</remarks>
+    public IReadOnlyList<string> UndoNotes(OnboardingOrder order, IReadOnlyList<string> created) =>
+        OnboardingCreated.Values(created, ProofPrefix)
+            .Select(host => $"{host}: the release step must remove its customer-domain block, if one was added.")
+            .ToList();
 
     private bool Listed(OnboardingOrder order, string tenantId) =>
         order.Listing == OnboardingListing.Listed && _answers.Read(tenantId) == OnboardingListing.Listed;

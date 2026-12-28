@@ -9,13 +9,18 @@ namespace Bam.Catalog.Onboarding;
 /// so the next apply resumes there; applying a finished order again changes nothing, and applying the same key with
 /// different contents is refused unless the order was undone. <see cref="Undo"/> takes only the order key: it checks
 /// every step and every live source, holds the order's names, checks again, and only then removes what each step
-/// recorded, last step first. Only one apply or undo runs per order at a time in this process, which is the identity
-/// service, the only writer.
+/// recorded, last step first. Each step records what it's about to make before it makes it, so a run that stops
+/// part-way leaves undo a record of everything that may exist; undo then reads the claim store for each recorded name
+/// and acts only on the names it shows as this order's. Only one apply or undo runs per order at a time in this
+/// process, which is the identity service, the only writer.
 /// </summary>
 public sealed class OnboardingRun
 {
     /// <summary>The refusal for an order key applied or resumed with different contents.</summary>
     public const string ChangedOrderRefusal = "This order changed since it was applied. Use the change commands for an existing customer.";
+
+    /// <summary>The refusal for an order with the key of one whose undo is unfinished, but with different contents.</summary>
+    public const string UnfinishedUndoRefusal = "An undo of this order's key is unfinished. Finish the undo first: run undo again.";
 
     private static readonly ConcurrentDictionary<string, object> Locks = new ConcurrentDictionary<string, object>(StringComparer.Ordinal);
 
@@ -49,6 +54,20 @@ public sealed class OnboardingRun
         {
             throw new ArgumentException($"Two steps share the name {string.Join(", ", duplicates)}; the ledger keys on it.", nameof(steps));
         }
+
+        // Live sources fail closed: every registered check is asked, and the settings can't say two things at once.
+        List<string> sharedSources = _liveChecks.GroupBy(check => check.Source, StringComparer.Ordinal).Where(group => group.Count() > 1).Select(group => group.Key).ToList();
+        if (sharedSources.Count > 0)
+        {
+            throw new ArgumentException($"Two live checks share the source {string.Join(", ", sharedSources)}; undo would ask only one of them.", nameof(liveChecks));
+        }
+        IReadOnlyList<string> atThisLevel = _liveSources.AtThisLevel ?? Array.Empty<string>();
+        IReadOnlyList<string> notAtThisLevel = _liveSources.NotAtThisLevel ?? Array.Empty<string>();
+        List<string> both = atThisLevel.Intersect(notAtThisLevel, StringComparer.Ordinal).ToList();
+        if (both.Count > 0)
+        {
+            throw new ArgumentException($"The live source {string.Join(", ", both)} is listed both at and not at this level.", nameof(liveSources));
+        }
     }
 
     /// <summary>The steps' names, in order.</summary>
@@ -61,6 +80,14 @@ public sealed class OnboardingRun
     public OnboardingPlan Plan(OnboardingOrder order)
     {
         OnboardingOrderRecord? stored = CheckOrder(order);
+        if (stored?.UndoState == OnboardingUndoState.Removing)
+        {
+            // Apply is refused until the undo finishes, so there's nothing to preview.
+            return new OnboardingPlan(_steps.Select(step => new PlannedStep(step.Name, IsApplied(order, step), Array.Empty<string>())).ToList())
+            {
+                Notes = new[] { $"An undo of {order.Key} is under way and has begun removing. Run undo again to finish it; apply is refused until then." },
+            };
+        }
         bool fresh = stored?.UndoState == OnboardingUndoState.Undone;
         List<PlannedStep> planned = new List<PlannedStep>();
         foreach (IOnboardingStep step in _steps)
@@ -68,7 +95,12 @@ public sealed class OnboardingRun
             bool applied = !fresh && IsApplied(order, step);
             planned.Add(new PlannedStep(step.Name, applied, applied ? Array.Empty<string>() : step.Preview(order, !fresh && IsResuming(order, step))));
         }
-        return new OnboardingPlan(planned);
+        List<string> notes = new List<string>();
+        if (stored?.UndoState == OnboardingUndoState.Holding)
+        {
+            notes.Add($"An undo of {order.Key} is under way: it stopped while holding the names, before removing anything. Apply gives them back; undo carries on.");
+        }
+        return new OnboardingPlan(planned) { Notes = notes };
     }
 
     /// <summary>Applies the order, resuming where an earlier run stopped.</summary>
@@ -121,6 +153,11 @@ public sealed class OnboardingRun
 
             if (remaining.Count > 0 && (stored is null || stored.ContentHash != hash || stored.UndoState != OnboardingUndoState.None))
             {
+                if (fresh)
+                {
+                    // A corrected order starts from no step records: the undone ones belong to the order it corrects.
+                    _ledger.ClearSteps(order.Key);
+                }
                 _ledger.RecordOrder(new OnboardingOrderRecord(order.Key, hash, order.Normalised, actor, OnboardingUndoState.None));
             }
 
@@ -131,21 +168,23 @@ public sealed class OnboardingRun
                 OnboardingStepRecord? earlier = fresh ? null : _ledger.Find(order.Key, step.Name);
                 bool resuming = IsResuming(earlier);
                 IReadOnlyList<string> before = resuming ? earlier!.Created : Array.Empty<string>();
-                _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Started, before, null, actor, hash));
+                // Recording Started, and each item the step is about to make, before the step writes it: a run that
+                // stops anywhere leaves a record of everything that may exist, and undo settles each against the stores.
+                StepJournal journal = new StepJournal(_ledger, new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Started, before, null, actor, hash));
                 try
                 {
-                    IReadOnlyList<string> created = step.Apply(applying, resuming);
-                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Applied, Merge(before, created), null, actor, hash));
+                    IReadOnlyList<string> created = step is IJournaledStep journaled ? journaled.Apply(applying, resuming, journal) : step.Apply(applying, resuming);
+                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Applied, Merge(journal.Items, created), null, actor, hash));
                     done.Add(step.Name);
                 }
                 catch (OnboardingStepException ex)
                 {
-                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Failed, Merge(before, ex.Created), ex.Message, actor, hash));
+                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Failed, Merge(journal.Items, ex.Created), ex.Message, actor, hash));
                     return new OnboardingResult(done, skipped, step.Name, ex.Message) { Notes = notes };
                 }
                 catch (Exception ex)
                 {
-                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Failed, before, ex.Message, actor, hash));
+                    _ledger.Record(new OnboardingStepRecord(order.Key, step.Name, OnboardingStepStatus.Failed, journal.Items, ex.Message, actor, hash));
                     return new OnboardingResult(done, skipped, step.Name, ex.Message) { Notes = notes };
                 }
             }
@@ -159,8 +198,10 @@ public sealed class OnboardingRun
     /// on any no, yes or can't-tell, changing nothing; (2) it holds the order's names for the same customer under one
     /// undo id, which the ledger keeps; (3) it checks again, and a refusal gives the names back with <c>Unhold</c>;
     /// (4) it begins removal for every name in the claim store, then records "removal started"; (5) it removes what
-    /// each step recorded, last step first; (6) it finishes the undo for every name, so a corrected order can take
-    /// them back. A rerun repeats from the ledger with the same undo id. If the claim store says removal already
+    /// each step recorded, last step first; (6) it finishes the undo for every name this undo holds, and no other, so a
+    /// corrected order can take them back. A step that stopped before its work was recorded as applied may name things
+    /// it never made: each step removes only what is there and its tenant's, and a name the claim store doesn't show as
+    /// this order's is left alone. A rerun repeats from the ledger with the same undo id. If the claim store says removal already
     /// began (an earlier run died after step 4's calls but before the ledger heard), the first run's checks passed,
     /// so the undo records "removal started" and carries on removing. A claim store that doesn't answer stops the
     /// run with the outcome unknown, never read as a failure.
@@ -201,6 +242,12 @@ public sealed class OnboardingRun
                 }
                 if (!removalStarted && active.Count == 0)
                 {
+                    // Nothing to take back (the run stopped before any step recorded anything): the order is undone,
+                    // so a corrected order may be applied.
+                    if (stored.UndoState != OnboardingUndoState.Undone)
+                    {
+                        _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.Undone, Actor = actor, UndoId = null });
+                    }
                     return new OnboardingResult(Array.Empty<string>(), _steps.Select(step => step.Name).ToList(), null, null) { Notes = notes };
                 }
 
@@ -214,7 +261,7 @@ public sealed class OnboardingRun
                     {
                         if (step is INameHoldingStep holding)
                         {
-                            NameUndoOutcome outcome = holding.HoldNames(order, record.Created, undoId);
+                            NameUndoOutcome outcome = holding.HoldNames(order, record.Created, record.Status == OnboardingStepStatus.Applied, undoId);
                             held.AddRange(outcome.Done);
                             if (outcome.Problem == NameUndoProblem.Unknown)
                             {
@@ -283,6 +330,10 @@ public sealed class OnboardingRun
                     step.Undo(order, record.Created);
                     _ledger.Record(record with { Status = OnboardingStepStatus.Undone, Failure = null, Actor = actor });
                     done.Add(step.Name);
+                    if (step is IUndoNotes undoNotes)
+                    {
+                        notes.AddRange(undoNotes.UndoNotes(order, record.Created));
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -290,7 +341,8 @@ public sealed class OnboardingRun
                 }
             }
 
-            // (6) Finish the undo for every name the order's steps claimed.
+            // (6) Finish the undo for every name this undo holds: the claim store says which, so a name an earlier undo
+            // finished, or that a corrected order took back, is left alone, here and on a rerun.
             foreach (IOnboardingStep step in _steps)
             {
                 OnboardingStepRecord? record = _ledger.Find(orderKey, step.Name);
@@ -329,7 +381,9 @@ public sealed class OnboardingRun
         List<string> notes = new List<string>();
         foreach ((IOnboardingStep step, OnboardingStepRecord record) in active)
         {
-            string? refusal = step.CanUndo(order, record.Created);
+            string? refusal = step is INameHoldingStep holding
+                ? holding.CanUndo(order, record.Created, record.Status == OnboardingStepStatus.Applied)
+                : step.CanUndo(order, record.Created);
             if (refusal is not null)
             {
                 refusals.Add($"{step.Name}: {refusal}");
@@ -448,6 +502,11 @@ public sealed class OnboardingRun
             throw new OnboardingRefusedException("The order must say listed or unlisted: whether the customer agreed to appear in public certificate logs.");
         }
         OnboardingOrderRecord? stored = _ledger.FindOrder(order.Key);
+        if (stored is not null && stored.UndoState is OnboardingUndoState.Holding or OnboardingUndoState.Removing && stored.ContentHash != order.ContentHash)
+        {
+            // Only that undo, or an apply of the same order, may touch its names until the undo finishes.
+            throw new OnboardingRefusedException(UnfinishedUndoRefusal);
+        }
         if (stored is not null && stored.UndoState != OnboardingUndoState.Undone && stored.ContentHash != order.ContentHash)
         {
             throw new OnboardingRefusedException(ChangedOrderRefusal);
@@ -469,4 +528,33 @@ public sealed class OnboardingRun
 
     private static IReadOnlyList<string> Merge(IReadOnlyList<string> before, IReadOnlyList<string> created) =>
         before.Concat(created ?? Array.Empty<string>()).Distinct(StringComparer.Ordinal).ToList();
+
+    // Records a step's Started record, then each item the step is about to make, before it makes it.
+    private sealed class StepJournal : IOnboardingJournal
+    {
+        private readonly IOnboardingLedger _ledger;
+        private readonly OnboardingStepRecord _started;
+        private readonly List<string> _items;
+
+        public StepJournal(IOnboardingLedger ledger, OnboardingStepRecord started)
+        {
+            _ledger = ledger;
+            _started = started;
+            _items = started.Created.ToList();
+            _ledger.Record(started);
+        }
+
+        public IReadOnlyList<string> Items => _items.ToList();
+
+        public void Intend(params string[] items)
+        {
+            List<string> added = items.Where(item => !_items.Contains(item, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).ToList();
+            if (added.Count == 0)
+            {
+                return;
+            }
+            _items.AddRange(added);
+            _ledger.Record(_started with { Created = _items.ToList() });
+        }
+    }
 }

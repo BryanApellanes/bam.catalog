@@ -38,12 +38,14 @@ public interface ILiveCheck
 /// <summary>
 /// Which live sources the level's settings say exist. A source at this level that has no registered check, or that
 /// throws, "didn't answer" and refuses undo; a source the settings say isn't at this level (billing before
-/// threeheadz-platform#17) is skipped and reported as "not connected at this level".
+/// threeheadz-platform#17) is skipped and reported as "not connected at this level", even when a check is registered
+/// for it. The run refuses, when it's made, a source listed both at and not at the level, and two checks for one
+/// source. Onboarding won't start until the settings are bound.
 /// </summary>
 /// <param name="AtThisLevel">The sources that exist here.</param>
 /// <param name="NotAtThisLevel">The sources known not to be connected here.</param>
 public sealed record OnboardingLiveSources(IReadOnlyList<string> AtThisLevel, IReadOnlyList<string> NotAtThisLevel)
 {
-    /// <summary>No sources listed: only registered checks are asked.</summary>
+    /// <summary>The level has no live sources, said explicitly: only registered checks are asked.</summary>
     public static OnboardingLiveSources None { get; } = new OnboardingLiveSources(Array.Empty<string>(), Array.Empty<string>());
 }

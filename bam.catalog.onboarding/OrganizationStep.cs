@@ -13,9 +13,10 @@ namespace Bam.Catalog.Onboarding;
 /// (<see cref="OnboardingOrder.Corrects"/>) takes back a handle held for the order it corrects, with a new tenant id.
 /// Before anything is written it refuses a handle that isn't a host label, one reserved for our own names, a retired
 /// one, one another organization or claim holds, and a listed order with no reference to where the customer agreed.
-/// Undo removes only what this step recorded; its names are held by the run first and stay held.
+/// Undo removes only what this step recorded; its names are held by the run first and stay held. Undo is refused,
+/// before anything is removed, while the organization holds people or its people can't be read.
 /// </summary>
-public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep
+public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep, IJournaledStep
 {
     /// <summary>The prefix of the organization this step registered.</summary>
     public const string CreatedPrefix = "organization:";
@@ -28,6 +29,7 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep
     private readonly CatalogRules _rules;
     private readonly INameClaims _claims;
     private readonly IListingAnswers _answers;
+    private readonly ITenantOccupancy _occupancy;
 
     /// <summary>Makes the step.</summary>
     /// <param name="profiles">Where organizations are registered.</param>
@@ -35,8 +37,10 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep
     /// <param name="rules">The catalog's rules.</param>
     /// <param name="claims">The name claims (bam.protocol#356).</param>
     /// <param name="answers">Where listing answers are stored.</param>
-    internal OrganizationStep(IProfileManager profiles, ICatalogSource catalog, CatalogRules rules, INameClaims claims, IListingAnswers answers)
+    /// <param name="occupancy">Reads whether the organization holds people, for undo.</param>
+    internal OrganizationStep(IProfileManager profiles, ICatalogSource catalog, CatalogRules rules, INameClaims claims, IListingAnswers answers, ITenantOccupancy occupancy)
     {
+        _occupancy = occupancy ?? throw new ArgumentNullException(nameof(occupancy));
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _rules = rules ?? throw new ArgumentNullException(nameof(rules));
@@ -65,11 +69,17 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<string> Apply(OnboardingOrder order, bool resuming)
+    public IReadOnlyList<string> Apply(OnboardingOrder order, bool resuming) => Apply(order, resuming, NoJournal.Instance);
+
+    /// <inheritdoc />
+    IReadOnlyList<string> IJournaledStep.Apply(OnboardingOrder order, bool resuming, IOnboardingJournal journal) => Apply(order, resuming, journal);
+
+    private IReadOnlyList<string> Apply(OnboardingOrder order, bool resuming, IOnboardingJournal journal)
     {
         ClaimPlan plan = Plan(order, resuming);
-        string tenantId = plan.Kind == ClaimPlanKind.Adopt ? plan.Current!.TenantId : NameClaimSteps.NewTenantId();
+        string tenantId = plan.Kind == ClaimPlanKind.Adopt ? plan.Current!.TenantId : TenantIds.New();
         List<string> created = new List<string>();
+        journal.Intend(OnboardingCreated.TenantPrefix + tenantId, OnboardingCreated.ClaimPrefix + order.OrganizationHandle);
         string? refused = NameClaimSteps.Apply(_claims, plan, NameKind.Organization, tenantId, order);
         if (refused is not null)
         {
@@ -79,6 +89,7 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep
         created.Add(OnboardingCreated.ClaimPrefix + order.OrganizationHandle);
         try
         {
+            journal.Intend(ListingPrefix + tenantId);
             _answers.Record(new ListingAnswerData
             {
                 TenantId = tenantId,
@@ -90,6 +101,7 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep
             created.Add(ListingPrefix + tenantId);
             if (Find(order.OrganizationHandle) is null)
             {
+                journal.Intend(CreatedPrefix + order.OrganizationHandle);
                 // TODO: register it with tenantId once RegisterOrganization goes through the claim and takes the
                 // tenant id (bam.protocol#356, story 2; framework's tenancy revision). Today the profile store keys it
                 // on the handle, and the claim carries the tenant id.
@@ -107,10 +119,53 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep
     /// <inheritdoc />
     /// <remarks>
     /// Refuses while the claim carries a live mark other than published, or no longer belongs to this tenant and
-    /// order. TODO: also refuse, before any step is undone, when the profile store holds people or records for the
-    /// organization; that needs a check in bam.protocol that deletes nothing (a follow-up to bam.protocol#345).
+    /// order, and while the organization holds people or its people can't be read (which counts as holding them).
+    /// The run asks before any step is undone, so a refusal removes nothing.
     /// </remarks>
-    public string? CanUndo(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.CanUndo(_claims, order, created);
+    public string? CanUndo(OnboardingOrder order, IReadOnlyList<string> created) => CanUndo(order, created, true);
+
+    /// <inheritdoc />
+    string? INameHoldingStep.CanUndo(OnboardingOrder order, IReadOnlyList<string> created, bool confirmed) => CanUndo(order, created, confirmed);
+
+    private string? CanUndo(OnboardingOrder order, IReadOnlyList<string> created, bool confirmed)
+    {
+        List<string> reasons = new List<string>();
+        string? claims = NameClaimSteps.CanUndo(_claims, order, created, confirmed);
+        if (claims is not null)
+        {
+            reasons.Add(claims);
+        }
+        string? tenantId = OnboardingCreated.Tenant(created);
+        if (tenantId is not null)
+        {
+            string? people = People(tenantId);
+            if (people is not null)
+            {
+                reasons.Add(people);
+            }
+        }
+        return reasons.Count == 0 ? null : string.Join("; ", reasons);
+    }
+
+    // Null when the tenant's organization holds nobody; an unreadable answer counts as holding people.
+    private string? People(string tenantId)
+    {
+        TenantOccupancyResult result;
+        try
+        {
+            result = _occupancy.ReadAsync(tenantId).GetAwaiter().GetResult() ?? new TenantOccupancyResult.Unreadable();
+        }
+        catch (Exception)
+        {
+            result = new TenantOccupancyResult.Unreadable();
+        }
+        return result switch
+        {
+            TenantOccupancyResult.Empty => null,
+            TenantOccupancyResult.HoldsPeople people => $"the organization holds people ({people.Members} members, {people.Admins} admins, {people.Operators} operators, {people.PendingAcceptances} pending acceptances)",
+            _ => "the organization's people couldn't be read, so it may hold people",
+        };
+    }
 
     /// <inheritdoc />
     public void Undo(OnboardingOrder order, IReadOnlyList<string> created)
@@ -119,18 +174,19 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep
         {
             // Refused by the store while the organization holds people or records (bam.protocol#341); the undo stops
             // here and says so.
-            if (Find(handle) is not null)
+            if (Find(handle) is not null && !_profiles.RemoveOrganization(handle))
             {
-                _profiles.RemoveOrganization(handle);
+                throw new InvalidOperationException($"The profile store refused to remove the organization {handle}.");
             }
         }
         foreach (string tenantId in OnboardingCreated.Values(created, ListingPrefix))
         {
+            // Throws when the store refuses; false means the answer was never stored (the step stopped first).
             _answers.Remove(tenantId);
         }
     }
 
-    NameUndoOutcome INameHoldingStep.HoldNames(OnboardingOrder order, IReadOnlyList<string> created, string undoId) => NameClaimSteps.Hold(_claims, order, created, undoId);
+    NameUndoOutcome INameHoldingStep.HoldNames(OnboardingOrder order, IReadOnlyList<string> created, bool confirmed, string undoId) => NameClaimSteps.Hold(_claims, order, created, confirmed, undoId);
 
     /// <inheritdoc />
     NameUndoOutcome INameHoldingStep.BeginUndoRemoval(OnboardingOrder order, IReadOnlyList<string> created, string undoId) => NameClaimSteps.BeginUndoRemoval(_claims, created, undoId);

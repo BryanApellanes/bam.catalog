@@ -8,7 +8,11 @@ public sealed record PlannedStep(string Step, bool AlreadyApplied, IReadOnlyList
 
 /// <summary>Everything a run would change, in order. Making a plan changes nothing.</summary>
 /// <param name="Steps">Each step's changes.</param>
-public sealed record OnboardingPlan(IReadOnlyList<PlannedStep> Steps);
+public sealed record OnboardingPlan(IReadOnlyList<PlannedStep> Steps)
+{
+    /// <summary>What else the plan has to say, such as an undo of the order that is under way.</summary>
+    public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
+}
 
 /// <summary>What an apply or undo did.</summary>
 /// <param name="Done">The steps applied (or undone) this time.</param>
