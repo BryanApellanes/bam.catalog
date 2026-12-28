@@ -183,6 +183,11 @@ internal sealed class MemoryTenantOccupancy : ITenantOccupancy
     public Task<TenantOccupancyResult> ReadAsync(string tenantId, CancellationToken cancellationToken = default)
     {
         Reads++;
+        // As the contract says: a malformed id can't be read, and a well-formed one nobody set reads as Default (Empty).
+        if (!TenantIds.IsValid(tenantId))
+        {
+            return Task.FromResult<TenantOccupancyResult>(new TenantOccupancyResult.Unreadable());
+        }
         return Task.FromResult(_results.TryGetValue(tenantId, out TenantOccupancyResult? result) ? result : Default);
     }
 }

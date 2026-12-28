@@ -148,6 +148,9 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep, IJourn
     }
 
     // Null when the tenant's organization holds nobody; an unreadable answer counts as holding people.
+    // People are members, admins, operators and acceptances waiting for the owner's signature. An open invitation
+    // nobody accepted isn't counted, so an open first-admin invitation alone doesn't stop the undo; the step that sends
+    // it (a later story) revokes it when undone.
     private string? People(string tenantId)
     {
         TenantOccupancyResult result;

@@ -1,5 +1,6 @@
 // Local copy of bam.protocol's bam.protocol.data/Claims/TenantIds.cs (bam.protocol#373), kept identical below this
-// comment: delete this file when this project takes a bam.protocol that ships it (the two clash in this namespace).
+// comment, with its round-2 doc wording: delete this file when this project takes a bam.protocol that ships it (the two
+// clash in this namespace).
 using System.Security.Cryptography;
 
 namespace Bam.Protocol.Claims;

@@ -1,5 +1,6 @@
 // Local copy of bam.protocol's bam.protocol.data/Claims/TenantOccupancyResult.cs (bam.protocol#373), kept identical below this
-// comment: delete this file when this project takes a bam.protocol that ships it (the two clash in this namespace).
+// comment, with its round-2 doc wording: delete this file when this project takes a bam.protocol that ships it (the two
+// clash in this namespace).
 namespace Bam.Protocol.Claims;
 
 /// <summary>
@@ -17,7 +18,8 @@ public abstract record TenantOccupancyResult
     public abstract bool MayHoldPeople { get; }
 
     /// <summary>
-    /// The tenant holds no members, admins, operators or pending acceptances.
+    /// The tenant holds no members, admins, operators or pending acceptances. A well-formed id the store doesn't know
+    /// is empty too. Open invitations don't count.
     /// </summary>
     public sealed record Empty : TenantOccupancyResult
     {
@@ -31,8 +33,8 @@ public abstract record TenantOccupancyResult
     /// <param name="Members">How many members it holds.</param>
     /// <param name="Admins">How many admins it holds.</param>
     /// <param name="Operators">How many operators it holds.</param>
-    /// <param name="PendingAcceptances">How many acceptances are pending: people invited who haven't yet accepted or
-    /// been turned away.</param>
+    /// <param name="PendingAcceptances">How many acceptances are pending: people who accepted and are waiting for the
+    /// owner's signature. An open invitation nobody has accepted isn't counted.</param>
     public sealed record HoldsPeople(int Members, int Admins, int Operators, int PendingAcceptances) : TenantOccupancyResult
     {
         /// <inheritdoc />
@@ -40,8 +42,8 @@ public abstract record TenantOccupancyResult
     }
 
     /// <summary>
-    /// No answer could be read, for example because the store that keeps memberships couldn't be reached. Treat it as
-    /// <see cref="HoldsPeople"/>.
+    /// No answer could be read: the store that keeps memberships couldn't be reached, the id isn't well formed, or the
+    /// caller may not read it. Treat it as <see cref="HoldsPeople"/>.
     /// </summary>
     public sealed record Unreadable : TenantOccupancyResult
     {
