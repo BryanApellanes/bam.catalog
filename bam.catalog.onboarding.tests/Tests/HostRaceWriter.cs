@@ -14,6 +14,9 @@ internal static class HostRaceWriter
     /// <summary>The program's first argument that starts a writer instead of the test runner.</summary>
     public const string Switch = "--host-race-writer";
 
+    /// <summary>What starts each line a writer says to the test; the framework logs to the same output.</summary>
+    public const string Said = "host-race: ";
+
     /// <summary>The host both writers race for.</summary>
     public const string Host = "contoso.dev.whoiam.is";
 
@@ -24,14 +27,14 @@ internal static class HostRaceWriter
         try
         {
             DaoRepository repository = OnboardingStores.Sqlite(args[1], "Race");
-            System.Console.Out.WriteLine("ready");
+            System.Console.Out.WriteLine(Said + "ready");
             System.Console.Out.Flush();
             DateTime giveUp = DateTime.UtcNow.AddMinutes(5);
             while (!File.Exists(args[3]))
             {
                 if (DateTime.UtcNow > giveUp)
                 {
-                    System.Console.Out.WriteLine("no go");
+                    System.Console.Out.WriteLine(Said + "no go");
                     return 2;
                 }
                 Thread.Sleep(1);
@@ -46,15 +49,29 @@ internal static class HostRaceWriter
             {
                 result = "refused: " + ex.Message;
             }
-            System.Console.Out.WriteLine(result.Replace('\n', ' ').Replace('\r', ' '));
+            System.Console.Out.WriteLine(Said + result.Replace('\n', ' ').Replace('\r', ' '));
             System.Console.Out.Flush();
             return 0;
         }
         catch (Exception ex)
         {
-            System.Console.Out.WriteLine("failed: " + ex.GetType().Name + ": " + ex.Message.Replace('\n', ' '));
+            System.Console.Out.WriteLine(Said + "failed: " + ex.GetType().Name + ": " + ex.Message.Replace('\n', ' '));
             return 2;
         }
+    }
+
+    /// <summary>Reads the writer's next line for the test, skipping the framework's log lines; null at the end of its output.</summary>
+    public static string? NextSaid(Process writer)
+    {
+        string? line;
+        while ((line = writer.StandardOutput.ReadLine()) is not null)
+        {
+            if (line.StartsWith(Said, StringComparison.Ordinal))
+            {
+                return line.Substring(Said.Length);
+            }
+        }
+        return null;
     }
 
     /// <summary>Starts a writer as a separate process, in its own working directory.</summary>
@@ -67,7 +84,6 @@ internal static class HostRaceWriter
         {
             WorkingDirectory = workingDirectory,
             RedirectStandardOutput = true,
-            RedirectStandardError = true,
             UseShellExecute = false,
         };
         if (viaDotnet)

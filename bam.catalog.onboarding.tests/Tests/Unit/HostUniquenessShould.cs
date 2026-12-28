@@ -78,15 +78,16 @@ public class HostUniquenessShould : UnitTestMenuContainer
             List<string> results = new List<string>();
             try
             {
-                List<Task<string?>> ready = writers.Select(writer => Task.Run(() => writer.StandardOutput.ReadLine())).ToList();
+                List<Task<string?>> ready = writers.Select(writer => Task.Run(() => HostRaceWriter.NextSaid(writer))).ToList();
                 bool bothReady = Task.WaitAll(ready.ToArray(), TimeSpan.FromMinutes(5)) && ready.All(line => line.Result == "ready");
                 File.WriteAllText(goFile, "go");
                 foreach (Process writer in writers)
                 {
-                    Task<string> rest = writer.StandardOutput.ReadToEndAsync();
-                    bool exited = writer.WaitForExit((int)TimeSpan.FromMinutes(3).TotalMilliseconds);
-                    string output = exited ? rest.Result.Trim() : "still running";
-                    results.Add(bothReady ? output : "not ready: " + output + " " + writer.StandardError.ReadToEnd());
+                    Task<string?> said = Task.Run(() => HostRaceWriter.NextSaid(writer));
+                    bool answered = said.Wait(TimeSpan.FromMinutes(3));
+                    string output = answered ? said.Result ?? "said nothing" : "still running";
+                    results.Add(bothReady ? output : "not ready: " + output);
+                    writer.WaitForExit((int)TimeSpan.FromMinutes(1).TotalMilliseconds);
                 }
             }
             finally
