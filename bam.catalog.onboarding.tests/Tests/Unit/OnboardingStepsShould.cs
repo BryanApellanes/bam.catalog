@@ -29,7 +29,7 @@ public class OnboardingStepsShould : UnitTestMenuContainer
             profiles.RegisterOrganization(new OrganizationRegistrationData { Handle = "litware", Name = "Litware" });
             profiles.RemoveOrganization("litware");
             MemoryNameClaims claims = new MemoryNameClaims();
-            claims.Put(new NameClaim("northwind", NameKind.Organization, "t-other", "northwind@test", NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
+            claims.Put(new NameClaim("northwind", NameKind.Organization, TenantIds.New(), "northwind@test", NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
             OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
             Dictionary<string, string> refusals = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string handle in new[] { "Contoso", "con_toso", "-contoso", "xn--contoso", "www", "id", "logger", "retail", "fabrikam", "northwind", "litware" })
@@ -126,7 +126,7 @@ public class OnboardingStepsShould : UnitTestMenuContainer
             }));
             because.ItsTrue("and writes nothing", outcome.PlannedNothingWritten);
             because.ItsTrue($"apply ran every step ({string.Join(",", outcome.First.Done)})", outcome.First.Finished && outcome.First.Done.SequenceEqual(new[] { "organization", "brands", "hosts" }));
-            because.ItsTrue("the organization's claim names this order with an opaque tenant id", outcome.Organization.OrderKey == "contoso@dev" && outcome.Organization.Kind == NameKind.Organization && outcome.Organization.TenantId.Length == 32 && !outcome.Organization.TenantId.Contains("contoso", StringComparison.Ordinal));
+            because.ItsTrue("the organization's claim names this order with an opaque tenant id, a lowercase 26-character ULID", outcome.Organization.OrderKey == "contoso@dev" && outcome.Organization.Kind == NameKind.Organization && TenantIds.IsValid(outcome.Organization.TenantId) && !outcome.Organization.TenantId.Contains("contoso", StringComparison.Ordinal));
             because.ItsTrue("the brand's claim has the same tenant", outcome.Brand.TenantId == outcome.Organization.TenantId && outcome.Brand.Kind == NameKind.Brand && outcome.Brand.OrderKey == "contoso@dev");
             because.ItsTrue($"the listing answer is stored with who, when and where ({outcome.Answer?.Answer}, {outcome.Answer?.RecordedBy}, {outcome.Answer?.Reference})",
                 outcome.Answer is not null && outcome.Answer.Answer == "Listed" && outcome.Answer.RecordedBy == "owner-account" && outcome.Answer.Reference == "email 2026-12-20" && (DateTime.UtcNow - outcome.Answer.RecordedUtc) < TimeSpan.FromMinutes(5));
@@ -147,21 +147,24 @@ public class OnboardingStepsShould : UnitTestMenuContainer
     {
         ObjectDataRepository store = OnboardingStores.Create(nameof(LeaveWhatTheRunDidntMake));
 
-        When.A<OnboardingStepsShould>("undoes contoso after alice joined it, and northwind after its host was handed to another tenant", () => this, _ =>
+        When.A<OnboardingStepsShould>("undoes contoso while a member has joined it, and northwind after its host was handed to another tenant", () => this, _ =>
         {
-            EncryptedProfileRepository repository = new EncryptedProfileRepository(store);
-            ProfileManager profiles = new ProfileManager(repository);
+            ProfileManager profiles = new ProfileManager(new EncryptedProfileRepository(store));
             MemoryNameClaims claims = new MemoryNameClaims();
-            OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
+            MemoryTenantOccupancy occupancy = new MemoryTenantOccupancy();
+            OnboardingRun run = OnboardingStores.Run(profiles, store, claims, occupancy);
             run.Apply(Contoso, "owner");
+            int rowsBefore = store.RetrieveAll<HostData>().Count() + store.RetrieveAll<BrandData>().Count() + store.RetrieveAll<ListingAnswerData>().Count();
 
-            repository.SavePerson(new Bam.Protocol.Data.Profile.PersonData { Handle = "alice", FirstName = "alice" });
-            repository.AddPersonToGroup("alice", EncryptedProfileRepository.TenantGroupPrefix("contoso") + "members");
-            OnboardingResult refused = run.Undo(Contoso.Key, "owner");
+            occupancy.Set(claims.Peek("contoso")!.TenantId, new TenantOccupancyResult.HoldsPeople(1, 0, 0, 0));
+            claims.Calls.Clear();
+            string refused = OnboardingStores.Catch(() => run.Undo(Contoso.Key, "owner"));
+            int rowsAfter = store.RetrieveAll<HostData>().Count() + store.RetrieveAll<BrandData>().Count() + store.RetrieveAll<ListingAnswerData>().Count();
             bool organizationKept = profiles.FindOrganizationByHandle("contoso") is not null;
-            NameClaimState heldAfterRemoval = claims.Peek("contoso")!.State;
-            string applyDuringUndo = OnboardingStores.Catch(() => run.Apply(Contoso, "owner"));
-            OnboardingResult again = run.Undo(Contoso.Key, "owner");
+            NameClaimState stateAfterRefusal = claims.Peek("contoso")!.State;
+            int claimWrites = claims.Calls.Count(call => !call.StartsWith("Owner", StringComparison.Ordinal));
+            OnboardingUndoState? ledgerState = new RepositoryOnboardingLedger(store).FindOrder(Contoso.Key)?.UndoState;
+            string applyAfterRefusal = OnboardingStores.Catch(() => run.Apply(Contoso, "owner"));
 
             RepositoryHostStore hosts = new RepositoryHostStore(store);
             OnboardingOrder northwind = Contoso with { OrganizationHandle = "northwind", Name = "Northwind" };
@@ -170,17 +173,17 @@ public class OnboardingStepsShould : UnitTestMenuContainer
             moved.TenantId = "t-fabrikam";
             store.Update(moved);
             run.Undo(northwind.Key, "owner");
-            return new LeaveOutcome(refused, organizationKept, heldAfterRemoval, applyDuringUndo, again, ((IHostStore)hosts).Find("northwind.dev.whoiam.is")?.TenantId);
+            return new LeaveOutcome(refused, rowsBefore, rowsAfter, organizationKept, stateAfterRefusal, claimWrites, ledgerState, applyAfterRefusal, ((IHostStore)hosts).Find("northwind.dev.whoiam.is")?.TenantId);
         })
         .TheTest
         .ShouldPass<LeaveOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"the hosts and brands went first, then the undo stopped at the organization ({outcome.Refused.FailedStep}: {outcome.Refused.Failure})",
-                outcome.Refused.Done.SequenceEqual(new[] { "hosts", "brands" }) && outcome.Refused.FailedStep == "organization" && outcome.Refused.Failure!.Contains("1 person in its groups", StringComparison.Ordinal));
-            because.ItsTrue("the organization holding alice is still there", outcome.OrganizationKept);
-            because.ItsTrue("once undo has removed something its names stay held: no Unhold", outcome.HeldAfterRemoval == NameClaimState.Held);
-            because.ItsTrue($"apply waits for the undo to finish ({outcome.ApplyDuringUndo})", outcome.ApplyDuringUndo == "OnboardingRefusedException: An undo of contoso@dev is unfinished. Run undo again to finish it.");
-            because.ItsTrue($"running undo again resumes at the organization ({outcome.Again.FailedStep}, skipped {string.Join(",", outcome.Again.Skipped)})", outcome.Again.FailedStep == "organization" && outcome.Again.Skipped.SequenceEqual(new[] { "hosts", "brands" }));
+            because.ItsTrue($"undo is refused, naming the people ({outcome.Refused})", outcome.Refused == "OnboardingRefusedException: Nothing was undone. organization: the organization holds people (1 members, 0 admins, 0 operators, 0 pending acceptances)");
+            because.ItsTrue($"and nothing changed: no host, brand or answer removed ({outcome.RowsBefore} rows, then {outcome.RowsAfter})", outcome.RowsBefore == outcome.RowsAfter && outcome.RowsBefore > 0);
+            because.ItsTrue("the organization is still there", outcome.OrganizationKept);
+            because.ItsTrue($"no name was held ({outcome.StateAfterRefusal}, {outcome.ClaimWrites} claim writes)", outcome.StateAfterRefusal == NameClaimState.Claimed && outcome.ClaimWrites == 0);
+            because.ItsTrue($"the order isn't left with an undo under way ({outcome.LedgerState})", outcome.LedgerState == OnboardingUndoState.None);
+            because.ItsTrue($"so apply still works ({outcome.ApplyAfterRefusal})", outcome.ApplyAfterRefusal == "no exception");
             because.ItsTrue($"a host the run recorded but that now belongs to another tenant stays ({outcome.MovedHostTenant})", outcome.MovedHostTenant == "t-fabrikam");
         })
         .SoBeHappy()
@@ -291,7 +294,7 @@ public class OnboardingStepsShould : UnitTestMenuContainer
 
     private sealed record LifecycleOutcome(List<string> Plan, bool PlannedNothingWritten, OnboardingResult First, NameClaim Organization, NameClaim Brand, ListingAnswerData? Answer, List<string> Hosts, List<string> Brands, OnboardingResult Second, OnboardingResult Undo, bool OrganizationGone, int RowsLeft, NameClaimState OrganizationState, NameClaimState BrandState);
 
-    private sealed record LeaveOutcome(OnboardingResult Refused, bool OrganizationKept, NameClaimState HeldAfterRemoval, string ApplyDuringUndo, OnboardingResult Again, string? MovedHostTenant);
+    private sealed record LeaveOutcome(string Refused, int RowsBefore, int RowsAfter, bool OrganizationKept, NameClaimState StateAfterRefusal, int ClaimWrites, OnboardingUndoState? LedgerState, string ApplyAfterRefusal, string? MovedHostTenant);
 
     private sealed record TakenOutcome(string Taken, string Direct, bool NoOrganization, string UnknownBundle, string TwoDomains, string UnknownApplication, string Empty);
 

@@ -1,9 +1,15 @@
+using Bam.Data;
 using Bam.Data.Dynamic.Objects;
+using Bam.Data.Schema;
+using Bam.Data.SQLite;
+using Bam.DependencyInjection;
+using Bam.Generators;
 using Bam.Data.Repositories;
 using Bam.Protocol.Profile;
 using Bam.Data.Objects;
 using Bam.Encryption;
 using Bam.Storage;
+using Bam.Protocol.Claims;
 
 namespace Bam.Catalog.Onboarding.Tests;
 
@@ -82,6 +88,103 @@ internal sealed class MemoryOnboardingLedger : IOnboardingLedger
 
     public OnboardingOrderRecord? FindOrder(string orderKey) =>
         _orders.TryGetValue(orderKey, out OnboardingOrderRecord? record) ? record : null;
+
+    public void ClearSteps(string orderKey)
+    {
+        foreach (string key in _records.Keys.Where(key => key.StartsWith(orderKey + "|", StringComparison.Ordinal)).ToList())
+        {
+            _records.Remove(key);
+        }
+        Writes++;
+    }
+}
+
+/// <summary>
+/// A ledger that lets a set number of writes through and then dies, as a process that stops: the write that would be
+/// next, and every one after, throws. The writes that got through stay in the inner ledger.
+/// </summary>
+internal sealed class DyingLedger : IOnboardingLedger
+{
+    private readonly IOnboardingLedger _inner;
+    private int _writesLeft;
+
+    /// <param name="inner">Where the writes that get through go.</param>
+    /// <param name="writes">How many writes get through; negative never dies.</param>
+    public DyingLedger(IOnboardingLedger inner, int writes)
+    {
+        _inner = inner;
+        _writesLeft = writes;
+    }
+
+    /// <summary>How many writes were made or attempted.</summary>
+    public int Attempts { get; private set; }
+
+    public bool Died { get; private set; }
+
+    public void Record(OnboardingStepRecord record)
+    {
+        Write();
+        _inner.Record(record);
+    }
+
+    public OnboardingStepRecord? Find(string orderKey, string step) => _inner.Find(orderKey, step);
+
+    public IReadOnlyList<OnboardingStepRecord> Find(string orderKey) => _inner.Find(orderKey);
+
+    public void RecordOrder(OnboardingOrderRecord record)
+    {
+        Write();
+        _inner.RecordOrder(record);
+    }
+
+    public OnboardingOrderRecord? FindOrder(string orderKey) => _inner.FindOrder(orderKey);
+
+    public void ClearSteps(string orderKey)
+    {
+        Write();
+        _inner.ClearSteps(orderKey);
+    }
+
+    private void Write()
+    {
+        Attempts++;
+        if (Died || _writesLeft == 0)
+        {
+            Died = true;
+            throw new ProcessStoppedException();
+        }
+        _writesLeft--;
+    }
+}
+
+/// <summary>The process stopped: nothing after it ran.</summary>
+internal sealed class ProcessStoppedException : Exception
+{
+    public ProcessStoppedException() : base("The process stopped.")
+    {
+    }
+}
+
+/// <summary>
+/// Whether an organization holds people, as a stand-in for bam.protocol's occupancy check: every tenant reads empty
+/// until told otherwise. Counts its reads.
+/// </summary>
+internal sealed class MemoryTenantOccupancy : ITenantOccupancy
+{
+    private readonly Dictionary<string, TenantOccupancyResult> _results = new Dictionary<string, TenantOccupancyResult>(StringComparer.Ordinal);
+
+    /// <summary>What every tenant not set reads as.</summary>
+    public TenantOccupancyResult Default { get; set; } = new TenantOccupancyResult.Empty();
+
+    public int Reads { get; private set; }
+
+    public void Set(string tenantId, TenantOccupancyResult result) => _results[tenantId] = result;
+
+    public Task<TenantOccupancyResult> ReadAsync(string tenantId)
+    {
+        Reads++;
+        return Task.FromResult(_results.TryGetValue(tenantId, out TenantOccupancyResult? result) ? result : Default);
+    }
 }
 
 /// <summary>A live check that answers what it's told, or throws, and counts its calls.</summary>
@@ -189,7 +292,15 @@ internal static class OnboardingStores
         Run(profiles, store, claims, OnboardingLiveSources.None, liveChecks);
 
     /// <summary>The real steps over one store, the name-claims double, a profile manager and the level's live sources.</summary>
-    public static OnboardingRun Run(IProfileManager profiles, IRepository store, MemoryNameClaims claims, OnboardingLiveSources sources, params ILiveCheck[] liveChecks)
+    public static OnboardingRun Run(IProfileManager profiles, IRepository store, MemoryNameClaims claims, OnboardingLiveSources sources, params ILiveCheck[] liveChecks) =>
+        Run(profiles, store, claims, new MemoryTenantOccupancy(), new RepositoryOnboardingLedger(store), sources, liveChecks);
+
+    /// <summary>The real steps over one store, with the given occupancy check.</summary>
+    public static OnboardingRun Run(IProfileManager profiles, IRepository store, MemoryNameClaims claims, ITenantOccupancy occupancy) =>
+        Run(profiles, store, claims, occupancy, new RepositoryOnboardingLedger(store), OnboardingLiveSources.None);
+
+    /// <summary>The real steps over one store, with the given occupancy check and ledger.</summary>
+    public static OnboardingRun Run(IProfileManager profiles, IRepository store, MemoryNameClaims claims, ITenantOccupancy occupancy, IOnboardingLedger ledger, OnboardingLiveSources sources, params ILiveCheck[] liveChecks)
     {
         FixedCatalogSource catalog = new FixedCatalogSource();
         CatalogRules rules = new CatalogRules();
@@ -197,11 +308,11 @@ internal static class OnboardingStores
         return new OnboardingRun(
             new IOnboardingStep[]
             {
-                new OrganizationStep(profiles, catalog, rules, claims, answers),
+                new OrganizationStep(profiles, catalog, rules, claims, answers, occupancy),
                 new BrandStep(catalog, rules, claims, store),
                 new HostStep(catalog, new RepositoryHostStore(store, answers), new HostNames(), claims, answers, new RepositoryDomainProofs(store)),
             },
-            new RepositoryOnboardingLedger(store),
+            ledger,
             liveChecks,
             sources);
     }
@@ -231,6 +342,35 @@ internal static class OnboardingStores
         IObjectDataArchiver archiver = new ObjectDataArchiver(factory, storageManager, compositeKeyCalculator);
         return new ObjectDataRepository(factory, writer, indexer, deleter, archiver, reader, searcher, searchIndexer, compositeKeyCalculator);
     }
+
+    /// <summary>A SQLite store under a new temporary directory, with onboarding's types added and their tables made.</summary>
+    public static DaoRepository Sqlite(string name) => Sqlite(Path.Combine(Path.GetTempPath(), "bam-onboarding-" + name + "-" + Guid.NewGuid().ToString("N")), "Onboarding");
+
+    /// <summary>A SQLite store in <paramref name="directory"/>, with onboarding's types added and their tables made.</summary>
+    public static DaoRepository Sqlite(string directory, string database)
+    {
+        Directory.CreateDirectory(directory);
+        ServiceRegistry generators = new ServiceRegistry()
+            .For<IDaoCodeWriter>().Use<HandlebarsCSharpDaoCodeWriter>()
+            .For<ISchemaProvider>().Use<SchemaProvider>()
+            .For<IDaoGenerator>().Use<DaoGenerator>()
+            .For<IWrapperGenerator>().Use<HandlebarsWrapperGenerator>();
+        DaoRepository repository = new DaoRepository(generators.Get<ISchemaProvider>(), generators.Get<IDaoGenerator>(), generators.Get<IWrapperGenerator>(), new SQLiteDatabase(directory, database), null);
+        repository.WarningsAsErrors = false;
+        foreach (Type type in OnboardingStoreCheck.StoredTypes)
+        {
+            repository.AddType(type);
+        }
+        foreach (Type type in OnboardingStoreCheck.StoredTypes)
+        {
+            repository.RetrieveAll(type).Cast<object>().ToList();
+        }
+        return repository;
+    }
+
+    /// <summary>Makes the SQLite database refuse every <paramref name="operation"/> (INSERT, UPDATE or DELETE) on <paramref name="type"/>'s table, as a store that refuses a write.</summary>
+    public static void Refuse(DaoRepository repository, Type type, string operation) =>
+        repository.Database.ExecuteSql($"CREATE TRIGGER refuse_{type.Name}_{operation} BEFORE {operation} ON {type.Name} BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;", Array.Empty<System.Data.Common.DbParameter>());
 
     public static string Catch(Action action)
     {

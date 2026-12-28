@@ -5,12 +5,15 @@ using Bam.Data.SQLite;
 using Bam.DependencyInjection;
 using Bam.Generators;
 using Bam.Test;
+using Bam.Protocol.Claims;
+using System.Diagnostics;
 
 namespace Bam.Catalog.Onboarding.Tests.Unit;
 
 /// <summary>
 /// The race backstop (bamtk#518, bam.catalog#1's security review): in a SQL store the host name's unique index refuses
-/// a second entry even when the check before create is skipped, as when two runs race past it at once.
+/// a second entry even when the check before create is skipped, as when two runs race past it at once, including two
+/// separate processes writing to one SQLite file.
 /// </summary>
 [UnitTestMenu("Host uniqueness Should", Selector = "hostunique")]
 public class HostUniquenessShould : UnitTestMenuContainer
@@ -55,6 +58,60 @@ public class HostUniquenessShould : UnitTestMenuContainer
         .SoBeHappy()
         .UnlessItFailed();
     }
+
+    [UnitTest]
+    public void LetOnlyOneOfTwoRacingProcessesHoldAHost()
+    {
+        When.A<HostUniquenessShould>("starts two processes that each write contoso.dev.whoiam.is to one SQLite store at the same moment", () => this, _ =>
+        {
+            string root = Path.Combine(Path.GetTempPath(), "bam-onboarding-race-" + Guid.NewGuid().ToString("N"));
+            string storeDirectory = Path.Combine(root, "store");
+            string goFile = Path.Combine(root, "go");
+            DaoRepository repository = OnboardingStores.Sqlite(storeDirectory, "Race");
+            string contoso = TenantIds.New();
+            string fabrikam = TenantIds.New();
+            List<Process> writers = new List<Process>
+            {
+                HostRaceWriter.Start(storeDirectory, contoso, goFile, Path.Combine(root, "contoso")),
+                HostRaceWriter.Start(storeDirectory, fabrikam, goFile, Path.Combine(root, "fabrikam")),
+            };
+            List<string> results = new List<string>();
+            try
+            {
+                List<Task<string?>> ready = writers.Select(writer => Task.Run(() => writer.StandardOutput.ReadLine())).ToList();
+                bool bothReady = Task.WaitAll(ready.ToArray(), TimeSpan.FromMinutes(5)) && ready.All(line => line.Result == "ready");
+                File.WriteAllText(goFile, "go");
+                foreach (Process writer in writers)
+                {
+                    Task<string> rest = writer.StandardOutput.ReadToEndAsync();
+                    bool exited = writer.WaitForExit((int)TimeSpan.FromMinutes(3).TotalMilliseconds);
+                    string output = exited ? rest.Result.Trim() : "still running";
+                    results.Add(bothReady ? output : "not ready: " + output + " " + writer.StandardError.ReadToEnd());
+                }
+            }
+            finally
+            {
+                foreach (Process writer in writers.Where(writer => !writer.HasExited))
+                {
+                    writer.Kill();
+                }
+            }
+            List<string> owners = repository.Query<HostData>(new Dictionary<string, object> { [nameof(HostData.Host)] = HostRaceWriter.Host }).Select(host => host.TenantId == contoso ? "contoso" : host.TenantId == fabrikam ? "fabrikam" : "other").ToList();
+            return new RaceOutcome(results, owners, writers.Select(writer => writer.Id).Distinct().Count());
+        })
+        .TheTest
+        .ShouldPass<RaceOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"two separate processes raced ({outcome.Processes})", outcome.Processes == 2 && outcome.Results.Count == 2);
+            because.ItsTrue($"exactly one saved the host ({string.Join(" | ", outcome.Results)})", outcome.Results.Count(result => result == "saved") == 1);
+            because.ItsTrue($"the other was refused by the store's unique index ({string.Join(" | ", outcome.Results)})", outcome.Results.Count(result => result.StartsWith("refused", StringComparison.Ordinal) && result.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase)) == 1);
+            because.ItsTrue($"and the store holds one entry for the name ({string.Join(",", outcome.Owners)})", outcome.Owners.Count == 1 && outcome.Owners[0] != "other");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private sealed record RaceOutcome(List<string> Results, List<string> Owners, int Processes);
 
     private sealed record UniqueOutcome(bool FirstSaved, string Second, List<string> Owners);
 }

@@ -1,0 +1,227 @@
+using Bam.Data.Objects;
+using Bam.Protocol.Claims;
+using Bam.Test;
+
+namespace Bam.Catalog.Onboarding.Tests.Unit;
+
+/// <summary>
+/// Undo after an apply that stopped anywhere, a second undo of a corrected order, and what plan and apply say while an
+/// undo is unfinished (bam.catalog#7 review round 1). Each step records what it's about to make before it makes it,
+/// and undo starts from the claim store: it acts only on names the store shows as this order's, and finishes only the
+/// names it holds itself.
+/// </summary>
+[UnitTestMenu("Interrupted run Should", Selector = "interrupted")]
+public class InterruptedRunShould : UnitTestMenuContainer
+{
+    private static readonly OnboardingOrder Full = OnboardingStores.Contoso with
+    {
+        Applications = new[] { "identity", "site-host" },
+        Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "identity" } } },
+        CustomerDomains = new[] { new OnboardingCustomerDomain("www.contoso.com", "site-host") },
+    };
+
+    private static readonly OnboardingOrder ContosoWithBrand = OnboardingStores.Contoso with { Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "identity" } } } };
+
+    [UnitTest]
+    public void UndoAnApplyThatStoppedAfterAnyWrite()
+    {
+        When.A<InterruptedRunShould>("stops contoso's apply after each ledger write in turn (organization, brands, hosts), then undoes, then applies a corrected order", () => this, _ =>
+        {
+            // How many ledger writes a whole apply makes: every store write sits between two of them.
+            ObjectDataRepository counting = OnboardingStores.Create(nameof(UndoAnApplyThatStoppedAfterAnyWrite) + "-count");
+            DyingLedger counter = new DyingLedger(new RepositoryOnboardingLedger(counting), -1);
+            OnboardingResult whole = OnboardingStores.Run(new MemoryOrganizations(), counting, new MemoryNameClaims(), new MemoryTenantOccupancy(), counter, OnboardingLiveSources.None).Apply(Full, "owner");
+            int writes = counter.Attempts;
+
+            List<string> lines = new List<string>();
+            for (int allowed = 0; allowed < writes; allowed++)
+            {
+                ObjectDataRepository store = OnboardingStores.Create(nameof(UndoAnApplyThatStoppedAfterAnyWrite) + "-" + allowed);
+                MemoryOrganizations profiles = new MemoryOrganizations();
+                MemoryNameClaims claims = new MemoryNameClaims();
+                MemoryTenantOccupancy occupancy = new MemoryTenantOccupancy();
+                DyingLedger dying = new DyingLedger(new RepositoryOnboardingLedger(store), allowed);
+                string stopped = OnboardingStores.Catch(() => OnboardingStores.Run(profiles, store, claims, occupancy, dying, OnboardingLiveSources.None).Apply(Full, "owner"));
+                int madeBeforeUndo = Rows(store) + (profiles.FindOrganizationByHandle("contoso") is null ? 0 : 1);
+
+                // The process comes back: a new run over the same stores.
+                OnboardingRun run = OnboardingStores.Run(profiles, store, claims, occupancy);
+                string undo = Describe(() => run.Undo(Full.Key, "owner"));
+                string left = $"{Rows(store)} rows, organization {(profiles.FindOrganizationByHandle("contoso") is null ? "gone" : "kept")}, contoso {Claim(claims, "contoso")}, fourthcoffee {Claim(claims, "fourthcoffee")}";
+                OnboardingOrder corrected = Full with { Name = "Contoso Ltd", Corrects = Full.Key };
+                string reapplied = Describe(() => run.Apply(corrected, "owner"));
+                NameClaim? now = claims.Peek("contoso");
+                bool correctedTenant = now is not null && store.RetrieveAll<HostData>().All(host => host.TenantId == now.TenantId) && profiles.FindOrganizationByHandle("contoso")?.Name == "Contoso Ltd";
+                lines.Add($"stop after {allowed} ({(stopped.StartsWith("ProcessStoppedException", StringComparison.Ordinal) ? "stopped" : stopped)}, {madeBeforeUndo} made) | undo {undo} | {left} | corrected {reapplied}, new tenant everywhere {correctedTenant}");
+            }
+            return new StopOutcome(whole.Finished, writes, lines);
+        })
+        .TheTest
+        .ShouldPass<StopOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the whole apply finishes and makes its ledger writes ({outcome.Writes})", outcome.WholeFinished && outcome.Writes > 15);
+            because.ItsTrue("every stop point was tried", outcome.Lines.Count == outcome.Writes);
+            foreach (string line in outcome.Lines)
+            {
+                because.ItsTrue($"the run stopped there ({line})", line.Contains("(stopped,", StringComparison.Ordinal));
+                because.ItsTrue($"undo finishes, or nothing was recorded to undo ({line})", line.Contains("| undo finished |", StringComparison.Ordinal) || line.Contains("| undo refused: Nothing has been applied for contoso@dev. |", StringComparison.Ordinal));
+                because.ItsTrue($"nothing the run made is left, and every claim it made is held with its undo finished ({line})",
+                    line.Contains("| 0 rows, organization gone, contoso none-or-finished, fourthcoffee none-or-finished |", StringComparison.Ordinal));
+                because.ItsTrue($"and a corrected order works, with a new tenant ({line})", line.EndsWith("| corrected finished, new tenant everywhere True", StringComparison.Ordinal));
+            }
+            because.ItsTrue("some stops left something to undo", outcome.Lines.Any(line => !line.Contains(", 0 made)", StringComparison.Ordinal)));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void FinishASecondUndoOfACorrectedOrder()
+    {
+        ObjectDataRepository store = OnboardingStores.Create(nameof(FinishASecondUndoOfACorrectedOrder));
+
+        When.A<InterruptedRunShould>("applies contoso with fourthcoffee, undoes, applies a corrected order that stops at the organization step, undoes (stopping once), then applies another correction", () => this, _ =>
+        {
+            MemoryOrganizations profiles = new MemoryOrganizations();
+            MemoryNameClaims claims = new MemoryNameClaims();
+            OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
+            run.Apply(ContosoWithBrand, "owner");
+            run.Undo(ContosoWithBrand.Key, "owner");
+            string firstUndo = claims.UndoOf("fourthcoffee")!.UndoId;
+
+            OnboardingOrder corrected = ContosoWithBrand with { Name = "Contoso Ltd", Corrects = ContosoWithBrand.Key };
+            claims.CrashAfter("Reclaim contoso");
+            OnboardingResult stoppedAtOrganization = run.Apply(corrected, "owner");
+            List<string> records = new RepositoryOnboardingLedger(store).Find(ContosoWithBrand.Key).Select(record => $"{record.Step} {record.Status}").OrderBy(line => line, StringComparer.Ordinal).ToList();
+
+            claims.Calls.Clear();
+            claims.CrashAfter("BeginUndoRemoval contoso");
+            string crashed = OnboardingStores.Catch(() => run.Undo(ContosoWithBrand.Key, "owner"));
+            OnboardingResult second = run.Undo(ContosoWithBrand.Key, "owner");
+            List<string> finishes = claims.Calls.Where(call => call.StartsWith("FinishUndo", StringComparison.Ordinal) || call.StartsWith("BeginUndoRemoval", StringComparison.Ordinal) || call.StartsWith("Hold", StringComparison.Ordinal)).Distinct().ToList();
+            OnboardingUndoState? afterSecond = new RepositoryOnboardingLedger(store).FindOrder(ContosoWithBrand.Key)?.UndoState;
+
+            OnboardingResult further = run.Apply(ContosoWithBrand with { Name = "Contoso Limited", Corrects = ContosoWithBrand.Key }, "owner");
+            return new SecondUndoOutcome(stoppedAtOrganization, records, crashed, second, finishes, afterSecond, claims.UndoOf("fourthcoffee")?.UndoId == firstUndo, further, claims.Peek("contoso")!.State, claims.Peek("fourthcoffee")!.State, profiles.FindOrganizationByHandle("contoso")?.Name);
+        })
+        .TheTest
+        .ShouldPass<SecondUndoOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the corrected order stopped at the organization step ({outcome.StoppedAtOrganization.FailedStep})", outcome.StoppedAtOrganization.FailedStep == "organization");
+            because.ItsTrue($"and the old order's step records were cleared when it started ({string.Join(", ", outcome.Records)})", outcome.Records.SequenceEqual(new[] { "organization Failed" }));
+            because.ItsTrue($"the second undo stopped once ({outcome.Crashed})", outcome.Crashed.StartsWith("InvalidOperationException: The run died after BeginUndoRemoval contoso", StringComparison.Ordinal));
+            because.ItsTrue($"and the rerun finished it ({outcome.Second.Failure ?? "finished"}, ledger {outcome.AfterSecond})", outcome.Second.Finished && outcome.AfterSecond == OnboardingUndoState.Undone);
+            because.ItsTrue($"touching only contoso, the name it held, never the brand the first undo finished ({string.Join(", ", outcome.Calls)})", outcome.Calls.SequenceEqual(new[] { "Hold contoso", "BeginUndoRemoval contoso", "FinishUndo contoso" }) && outcome.BrandKeepsFirstUndo);
+            because.ItsTrue($"a further correction is accepted ({outcome.Further.Failure ?? "finished"})", outcome.Further.Finished && outcome.ContosoState == NameClaimState.Claimed && outcome.BrandState == NameClaimState.Claimed && outcome.OrganizationName == "Contoso Limited");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void SayFinishTheUndoFirstWhileItIsUnfinished()
+    {
+        ObjectDataRepository store = OnboardingStores.Create(nameof(SayFinishTheUndoFirstWhileItIsUnfinished));
+        ObjectDataRepository holdingStore = OnboardingStores.Create(nameof(SayFinishTheUndoFirstWhileItIsUnfinished) + "-holding");
+
+        When.A<InterruptedRunShould>("stops contoso's undo after it finished contoso but not fourthcoffee, then plans and applies corrections; and plans while another undo is holding", () => this, _ =>
+        {
+            MemoryOrganizations profiles = new MemoryOrganizations();
+            MemoryNameClaims claims = new MemoryNameClaims();
+            OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
+            run.Apply(ContosoWithBrand, "owner");
+            claims.CrashAfter("FinishUndo contoso");
+            OnboardingStores.Catch(() => run.Undo(ContosoWithBrand.Key, "owner"));
+            OnboardingUndoState state = new RepositoryOnboardingLedger(store).FindOrder(ContosoWithBrand.Key)!.UndoState;
+            int writes = claims.Writes;
+
+            OnboardingOrder sameKey = ContosoWithBrand with { Name = "Contoso Ltd", Corrects = ContosoWithBrand.Key };
+            string sameKeyPlan = OnboardingStores.Catch(() => run.Plan(sameKey));
+            string sameKeyApply = OnboardingStores.Catch(() => run.Apply(sameKey, "owner"));
+            OnboardingOrder otherKey = ContosoWithBrand with { OrganizationHandle = "fabrikam", Name = "Fabrikam", Corrects = ContosoWithBrand.Key };
+            string otherKeyApply = OnboardingStores.Catch(() => run.Apply(otherKey, "owner"));
+            bool nothingWritten = claims.Writes == writes && profiles.FindOrganizationByHandle("fabrikam") is null && new RepositoryOnboardingLedger(store).FindOrder(otherKey.Key) is null;
+            List<string> unchangedPlanNotes = run.Plan(ContosoWithBrand).Notes.ToList();
+
+            MemoryNameClaims holdingClaims = new MemoryNameClaims();
+            OnboardingRun holdingRun = OnboardingStores.Run(new MemoryOrganizations(), holdingStore, holdingClaims);
+            holdingRun.Apply(ContosoWithBrand, "owner");
+            holdingClaims.CrashAfter("Hold contoso");
+            OnboardingStores.Catch(() => holdingRun.Undo(ContosoWithBrand.Key, "owner"));
+            List<string> holdingPlanNotes = holdingRun.Plan(ContosoWithBrand).Notes.ToList();
+            return new UnfinishedOutcome(state, sameKeyPlan, sameKeyApply, otherKeyApply, nothingWritten, unchangedPlanNotes, holdingPlanNotes);
+        })
+        .TheTest
+        .ShouldPass<UnfinishedOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the undo stopped after it began removing ({outcome.State})", outcome.State == OnboardingUndoState.Removing);
+            because.ItsTrue($"a corrected order with the same key is told to finish the undo first, by plan and apply ({outcome.SameKeyPlan}; {outcome.SameKeyApply})",
+                outcome.SameKeyPlan == "OnboardingRefusedException: " + OnboardingRun.UnfinishedUndoRefusal && outcome.SameKeyApply == outcome.SameKeyPlan);
+            because.ItsTrue($"a correction under another key is refused at preview, before anything is written ({outcome.OtherKeyApply})",
+                outcome.OtherKeyApply == "OnboardingRefusedException: fourthcoffee is held for contoso@dev by an undo that hasn't finished. Finish the undo first: run undo contoso@dev again." && outcome.NothingWritten);
+            because.ItsTrue($"plan for the unchanged order says an undo is under way ({string.Join(" | ", outcome.UnchangedPlanNotes)})", outcome.UnchangedPlanNotes.SequenceEqual(new[] { "An undo of contoso@dev is under way and has begun removing. Run undo again to finish it; apply is refused until then." }));
+            because.ItsTrue($"and so it does while an undo holds the names ({string.Join(" | ", outcome.HoldingPlanNotes)})", outcome.HoldingPlanNotes.SequenceEqual(new[] { "An undo of contoso@dev is under way: it stopped while holding the names, before removing anything. Apply gives them back; undo carries on." }));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ListTheCustomerDomainBlocksToRemove()
+    {
+        ObjectDataRepository store = OnboardingStores.Create(nameof(ListTheCustomerDomainBlocksToRemove));
+
+        When.A<InterruptedRunShould>("onboards contoso with www.contoso.com on site-host, then undoes", () => this, _ =>
+        {
+            OnboardingRun run = OnboardingStores.Run(new MemoryOrganizations(), store, new MemoryNameClaims());
+            OnboardingOrder order = OnboardingStores.Contoso with { Applications = new[] { "identity", "site-host" }, CustomerDomains = new[] { new OnboardingCustomerDomain("www.contoso.com", "site-host") } };
+            run.Apply(order, "owner");
+            return run.Undo(order.Key, "owner");
+        })
+        .TheTest
+        .ShouldPass<OnboardingResult>((because, undone) =>
+        {
+            because.ItsTrue($"the undo finished ({undone.Failure ?? "finished"})", undone.Finished);
+            because.ItsTrue($"and names the customer-domain block the release step must remove ({string.Join(" | ", undone.Notes)})", undone.Notes.Contains("www.contoso.com: the release step must remove its customer-domain block, if one was added."));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static int Rows(ObjectDataRepository store) =>
+        store.RetrieveAll<HostData>().Count() + store.RetrieveAll<BrandData>().Count() + store.RetrieveAll<ListingAnswerData>().Count() + store.RetrieveAll<DomainProofData>().Count();
+
+    // "none-or-finished" when the order holds no claim on the name, or holds it with its undo finished.
+    private static string Claim(MemoryNameClaims claims, string name)
+    {
+        NameClaim? claim = claims.Peek(name);
+        if (claim is null || (claim.State == NameClaimState.Held && claim.Undo?.Stage == NameUndoStage.Finished))
+        {
+            return "none-or-finished";
+        }
+        return claim.State.ToString().ToLowerInvariant() + (claim.Undo is null ? string.Empty : " " + claim.Undo.Stage);
+    }
+
+    private static string Describe(Func<OnboardingResult> run)
+    {
+        try
+        {
+            OnboardingResult result = run();
+            return result.Finished ? "finished" : $"stopped at {result.FailedStep}: {result.Failure}";
+        }
+        catch (OnboardingRefusedException ex)
+        {
+            return "refused: " + ex.Message;
+        }
+        catch (Exception ex)
+        {
+            return ex.GetType().Name + ": " + ex.Message;
+        }
+    }
+
+    private sealed record StopOutcome(bool WholeFinished, int Writes, List<string> Lines);
+
+    private sealed record SecondUndoOutcome(OnboardingResult StoppedAtOrganization, List<string> Records, string Crashed, OnboardingResult Second, List<string> Calls, OnboardingUndoState? AfterSecond, bool BrandKeepsFirstUndo, OnboardingResult Further, NameClaimState ContosoState, NameClaimState BrandState, string? OrganizationName);
+
+    private sealed record UnfinishedOutcome(OnboardingUndoState State, string SameKeyPlan, string SameKeyApply, string OtherKeyApply, bool NothingWritten, List<string> UnchangedPlanNotes, List<string> HoldingPlanNotes);
+}
