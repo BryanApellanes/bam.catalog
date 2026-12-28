@@ -17,6 +17,10 @@ public class ClaimFlowShould : UnitTestMenuContainer
 {
     private static readonly OnboardingOrder Contoso = OnboardingStores.Contoso;
 
+    private static readonly string Crashed = TenantIds.New();
+
+    private static readonly string Other = TenantIds.New();
+
     private static readonly OnboardingOrder ContosoWithBrand = Contoso with { Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "identity" } } } };
 
     [UnitTest]
@@ -34,11 +38,11 @@ public class ClaimFlowShould : UnitTestMenuContainer
             // The crash: the claim landed, the ledger says Started with nothing created, no organization.
             ledger.RecordOrder(new OnboardingOrderRecord(Contoso.Key, Contoso.ContentHash, Contoso.Normalised, "owner", OnboardingUndoState.None));
             ledger.Record(new OnboardingStepRecord(Contoso.Key, "organization", OnboardingStepStatus.Started, Array.Empty<string>(), null, "owner", Contoso.ContentHash));
-            claims.Put(new NameClaim("contoso", NameKind.Organization, "t-crashed", Contoso.Key, NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
+            claims.Put(new NameClaim("contoso", NameKind.Organization, Crashed, Contoso.Key, NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
             List<string> resumePlan = run.Plan(Contoso).Steps.First().Changes.ToList();
             OnboardingResult resumed = run.Apply(Contoso, "owner");
             string hostTenant = store.RetrieveAll<HostData>().Single().TenantId;
-            string? answerTenant = new RepositoryListingAnswers(store).Find("t-crashed")?.TenantId;
+            string? answerTenant = new RepositoryListingAnswers(store).Find(Crashed)?.TenantId;
 
             // Someone else's: fabrikam registered after this run stopped, with no claim naming this order.
             OnboardingOrder fabrikam = Contoso with { OrganizationHandle = "fabrikam", Name = "Fabrikam" };
@@ -48,17 +52,17 @@ public class ClaimFlowShould : UnitTestMenuContainer
 
             // And a claim for the same handle by another order is never adopted.
             OnboardingOrder northwind = Contoso with { OrganizationHandle = "northwind", Name = "Northwind" };
-            claims.Put(new NameClaim("northwind", NameKind.Organization, "t-other", "northwind@test", NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
+            claims.Put(new NameClaim("northwind", NameKind.Organization, Other, "northwind@test", NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
             string otherOrder = OnboardingStores.Catch(() => run.Apply(northwind, "owner"));
             return new AdoptOutcome(resumePlan, resumed, claims.Peek("contoso")!.TenantId, hostTenant, answerTenant, profiles.FindOrganizationByHandle("contoso") is not null, notOurs, otherOrder);
         })
         .TheTest
         .ShouldPass<AdoptOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"the plan adopts the claim it made ({outcome.ResumePlan[0]})", outcome.ResumePlan[0] == "Adopt the claim on contoso this order already made (tenant t-crashed).");
+            because.ItsTrue($"the plan adopts the claim it made ({outcome.ResumePlan[0]})", outcome.ResumePlan[0] == $"Adopt the claim on contoso this order already made (tenant {Crashed}).");
             because.ItsTrue($"the resume finishes ({outcome.Resumed.Failure ?? "finished"})", outcome.Resumed.Finished);
             because.ItsTrue("keeping the claim's tenant for the answer and the host, and registering the organization",
-                outcome.ClaimTenant == "t-crashed" && outcome.HostTenant == "t-crashed" && outcome.AnswerTenant == "t-crashed" && outcome.Registered);
+                outcome.ClaimTenant == Crashed && outcome.HostTenant == Crashed && outcome.AnswerTenant == Crashed && outcome.Registered);
             because.ItsTrue($"an organization nothing proves this order made is refused ({outcome.NotOurs})", outcome.NotOurs == "OnboardingRefusedException: The organization fabrikam exists, and nothing proves this order made it. Check it by hand before resuming.");
             because.ItsTrue($"and a claim by another order is never adopted ({outcome.OtherOrder})", outcome.OtherOrder == "OnboardingRefusedException: The handle northwind is already taken by another organization.");
         })

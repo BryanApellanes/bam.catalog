@@ -10,7 +10,9 @@ namespace Bam.Catalog.Onboarding.Tests;
 /// finishes, Reclaim and Release are refused with <see cref="NameClaimRefusal.UndoUnfinished"/>. Release applies only
 /// with no marks; reclaim only while held for the order it corrects; unhold only while held by the same tenant and
 /// order, back to claimed with its marks. An unreachable store refuses with <see cref="NameClaimRefusal.Unreachable"/>
-/// and never throws.
+/// and never throws. Every write that names a tenant refuses one that isn't a lowercase 26-character ULID
+/// (<see cref="TenantIds.IsValid"/>) with <see cref="NameClaimRefusal.InvalidTenantId"/>, and an organization's tenant
+/// id may be shared only by its own brands, claimed for the same order.
 /// </summary>
 internal sealed class MemoryNameClaims : INameClaims
 {
@@ -18,8 +20,10 @@ internal sealed class MemoryNameClaims : INameClaims
     private readonly Dictionary<string, NameClaim> _claims = new Dictionary<string, NameClaim>(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _reserved = new Dictionary<string, string>(StringComparer.Ordinal);
     private readonly Dictionary<string, NameUndo> _undos = new Dictionary<string, NameUndo>(StringComparer.Ordinal);
-    // Which organization a tenant id belongs to, and the ids a past holder gave up: an id is never used by another holder (bam.protocol#361 round 2).
+    // Which organization a tenant id belongs to, which order first used it, and the ids a past holder gave up: an id is
+    // never used by another holder (bam.protocol#361 round 2).
     private readonly Dictionary<string, string> _tenantOrganizations = new Dictionary<string, string>(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _tenantOrders = new Dictionary<string, string>(StringComparer.Ordinal);
     private readonly HashSet<string> _spentTenants = new HashSet<string>(StringComparer.Ordinal);
     private readonly HashSet<string> _refusedAcceptances = new HashSet<string>(StringComparer.Ordinal);
     private string? _crashAfter;
@@ -86,7 +90,7 @@ internal sealed class MemoryNameClaims : INameClaims
             {
                 return Refuse(NameClaimRefusal.InvalidName, null);
             }
-            if (string.IsNullOrWhiteSpace(tenantId))
+            if (!TenantIds.IsValid(tenantId))
             {
                 return Refuse(NameClaimRefusal.InvalidTenantId, null);
             }
@@ -109,12 +113,12 @@ internal sealed class MemoryNameClaims : INameClaims
                 }
             }
             // A free name is one insert; a released one is one conditional update, never a repeat.
-            if (!TenantFree(tenantId, name, kind))
+            if (!TenantFree(tenantId, name, kind, orderKey))
             {
                 return Refuse(NameClaimRefusal.InvalidTenantId, current);
             }
             _undos.Remove(name);
-            Take(tenantId, name, kind);
+            Take(tenantId, name, kind, orderKey);
             return Set(new NameClaim(name, kind, tenantId, orderKey, NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
         });
 
@@ -138,6 +142,10 @@ internal sealed class MemoryNameClaims : INameClaims
     public Task<NameClaimResult> MarkLiveAsync(string name, string tenantId, NameMark mark, string? acceptanceId, CancellationToken cancellationToken = default) =>
         Write("MarkLive " + name, () =>
         {
+            if (!TenantIds.IsValid(tenantId))
+            {
+                return Refuse(NameClaimRefusal.InvalidTenantId, null);
+            }
             if (!_claims.TryGetValue(name, out NameClaim? current))
             {
                 return Refuse(NameClaimRefusal.NotClaimed, null);
@@ -154,7 +162,8 @@ internal sealed class MemoryNameClaims : INameClaims
             {
                 return Refuse(current.State == NameClaimState.Retired ? NameClaimRefusal.Retired : NameClaimRefusal.NotClaimed, current);
             }
-            if (mark == NameMark.Member && acceptanceId is not null && _refusedAcceptances.Contains(acceptanceId))
+            // A member mark needs an acceptance, and not a refused one.
+            if (mark == NameMark.Member && (string.IsNullOrWhiteSpace(acceptanceId) || _refusedAcceptances.Contains(acceptanceId)))
             {
                 return Refuse(NameClaimRefusal.MarkNotAllowed, current);
             }
@@ -170,13 +179,22 @@ internal sealed class MemoryNameClaims : INameClaims
     public Task<NameClaimResult> RemoveMemberMarkAsync(string name, string tenantId, string acceptanceId, CancellationToken cancellationToken = default) =>
         Write("RemoveMemberMark " + name, () =>
         {
-            if (!_claims.TryGetValue(name, out NameClaim? current))
+            if (!TenantIds.IsValid(tenantId))
             {
-                return Refuse(NameClaimRefusal.NotClaimed, null);
+                return Refuse(NameClaimRefusal.InvalidTenantId, null);
+            }
+            if (!_claims.TryGetValue(name, out NameClaim? current) || current.State == NameClaimState.Released)
+            {
+                return Refuse(NameClaimRefusal.NotClaimed, current);
             }
             if (current.TenantId != tenantId)
             {
                 return Refuse(NameClaimRefusal.NotOwner, current);
+            }
+            // Only a refused acceptance's mark goes; a signed acceptance's mark is never removed.
+            if (!_refusedAcceptances.Contains(acceptanceId))
+            {
+                return Refuse(NameClaimRefusal.AcceptanceNotRefused, current);
             }
             List<NameMarkEntry> marks = current.Marks.Where(entry => !(entry.Mark == NameMark.Member && entry.AcceptanceId == acceptanceId)).ToList();
             return marks.Count == current.Marks.Count ? new NameClaimResult.Applied(current) : Set(current with { Marks = marks, UpdatedUtc = DateTime.UtcNow });
@@ -185,6 +203,10 @@ internal sealed class MemoryNameClaims : INameClaims
     public Task<NameClaimResult> HoldAsync(string name, string tenantId, string orderKey, string undoId, CancellationToken cancellationToken = default) =>
         Write("Hold " + name, () =>
         {
+            if (!TenantIds.IsValid(tenantId))
+            {
+                return Refuse(NameClaimRefusal.InvalidTenantId, null);
+            }
             if (!_claims.TryGetValue(name, out NameClaim? current))
             {
                 return Refuse(NameClaimRefusal.NotClaimed, null);
@@ -270,6 +292,10 @@ internal sealed class MemoryNameClaims : INameClaims
     public Task<NameClaimResult> UnholdAsync(string name, string tenantId, string orderKey, CancellationToken cancellationToken = default) =>
         Write("Unhold " + name, () =>
         {
+            if (!TenantIds.IsValid(tenantId))
+            {
+                return Refuse(NameClaimRefusal.InvalidTenantId, null);
+            }
             if (!_claims.TryGetValue(name, out NameClaim? current))
             {
                 return Refuse(NameClaimRefusal.NotClaimed, null);
@@ -301,7 +327,7 @@ internal sealed class MemoryNameClaims : INameClaims
     public Task<NameClaimResult> ReclaimAsync(string name, string correctsOrderKey, string newTenantId, string newOrderKey, CancellationToken cancellationToken = default) =>
         Write("Reclaim " + name, () =>
         {
-            if (string.IsNullOrWhiteSpace(newTenantId))
+            if (!TenantIds.IsValid(newTenantId))
             {
                 return Refuse(NameClaimRefusal.InvalidTenantId, null);
             }
@@ -325,19 +351,23 @@ internal sealed class MemoryNameClaims : INameClaims
             {
                 return Refuse(NameClaimRefusal.UndoUnfinished, current);
             }
-            if (!TenantFree(newTenantId, name, current.Kind))
+            if (!TenantFree(newTenantId, name, current.Kind, newOrderKey))
             {
                 return Refuse(NameClaimRefusal.InvalidTenantId, current);
             }
             _undos.Remove(name);
             GiveUp(current);
-            Take(newTenantId, name, current.Kind);
+            Take(newTenantId, name, current.Kind, newOrderKey);
             return Set(current with { TenantId = newTenantId, OrderKey = newOrderKey, State = NameClaimState.Claimed, UpdatedUtc = DateTime.UtcNow });
         });
 
     public Task<NameClaimResult> ReleaseAsync(string name, string tenantId, string orderKey, CancellationToken cancellationToken = default) =>
         Write("Release " + name, () =>
         {
+            if (!TenantIds.IsValid(tenantId))
+            {
+                return Refuse(NameClaimRefusal.InvalidTenantId, null);
+            }
             if (!_claims.TryGetValue(name, out NameClaim? current))
             {
                 return Refuse(NameClaimRefusal.NotClaimed, null);
@@ -398,18 +428,25 @@ internal sealed class MemoryNameClaims : INameClaims
             ? new NameClaimUndo(undo.UndoId, undo.Finished ? NameUndoStage.Finished : undo.RemovalStarted ? NameUndoStage.Removing : NameUndoStage.Holding, undo.HeldUtc)
             : null;
 
-    // An organization's tenant id is its own and its brands'; once a holder gives a name up, its id is spent.
-    private bool TenantFree(string tenantId, string name, NameKind kind)
+    // An organization's tenant id is its own and its brands' (claimed for the same order); once a holder gives a name
+    // up, its id is spent.
+    private bool TenantFree(string tenantId, string name, NameKind kind, string orderKey)
     {
         if (_spentTenants.Contains(tenantId))
         {
             return false;
         }
+        if (_tenantOrders.TryGetValue(tenantId, out string? usedBy) && usedBy != orderKey)
+        {
+            // Another organization's id, or its brand's.
+            return false;
+        }
         return kind != NameKind.Organization || !_tenantOrganizations.TryGetValue(tenantId, out string? organization) || organization == name;
     }
 
-    private void Take(string tenantId, string name, NameKind kind)
+    private void Take(string tenantId, string name, NameKind kind, string orderKey)
     {
+        _tenantOrders.TryAdd(tenantId, orderKey);
         if (kind == NameKind.Organization)
         {
             _tenantOrganizations[tenantId] = name;
