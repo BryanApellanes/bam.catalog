@@ -122,6 +122,55 @@ public class InterruptedRunShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void FinishOnlyTheNamesThisUndoHoldsWhenACorrectionStoppedBetweenBrands()
+    {
+        ObjectDataRepository store = OnboardingStores.Create(nameof(FinishOnlyTheNamesThisUndoHoldsWhenACorrectionStoppedBetweenBrands));
+
+        When.A<InterruptedRunShould>("applies contoso with two brands, undoes, applies a correction that stops after taking back the first brand and before the second, then undoes", () => this, _ =>
+        {
+            OnboardingOrder twoBrands = OnboardingStores.Contoso with
+            {
+                Brands = new[]
+                {
+                    new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "identity" } },
+                    new OnboardingBrand { Handle = "fourthcoffeeroasters", Name = "Fourth Coffee Roasters", Applications = new[] { "identity" } },
+                },
+            };
+            MemoryOrganizations profiles = new MemoryOrganizations();
+            MemoryNameClaims claims = new MemoryNameClaims();
+            OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
+            run.Apply(twoBrands, "owner");
+            run.Undo(twoBrands.Key, "owner");
+            string firstUndo = claims.UndoOf("fourthcoffeeroasters")!.UndoId;
+
+            OnboardingOrder corrected = twoBrands with { Name = "Contoso Ltd", Corrects = twoBrands.Key };
+            claims.CrashBefore("Reclaim fourthcoffeeroasters");
+            OnboardingResult stopped = run.Apply(corrected, "owner");
+            string reclaimed = $"fourthcoffee {claims.Peek("fourthcoffee")!.State}, fourthcoffeeroasters {claims.Peek("fourthcoffeeroasters")!.State}";
+            List<string> brandRecord = new RepositoryOnboardingLedger(store).Find(twoBrands.Key, "brand")?.Created.ToList() ?? new List<string>();
+
+            claims.Calls.Clear();
+            OnboardingResult undone = run.Undo(twoBrands.Key, "owner");
+            List<string> roastersCalls = claims.Calls.Where(call => call.EndsWith(" fourthcoffeeroasters", StringComparison.Ordinal) && !call.StartsWith("Owner", StringComparison.Ordinal)).ToList();
+            NameUndo? roastersUndo = claims.UndoOf("fourthcoffeeroasters");
+            return new BetweenBrandsOutcome(stopped, reclaimed, brandRecord, undone, roastersCalls, roastersUndo?.UndoId == firstUndo && roastersUndo.Finished,
+                new RepositoryOnboardingLedger(store).FindOrder(twoBrands.Key)?.UndoState, store.RetrieveAll<BrandData>().Count());
+        })
+        .TheTest
+        .ShouldPass<BetweenBrandsOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the correction stopped at the brand step ({outcome.Stopped.FailedStep}: {outcome.Stopped.Failure})", outcome.Stopped.FailedStep == "brand");
+            because.ItsTrue($"having taken back only the first brand ({outcome.Reclaimed})", outcome.Reclaimed == "fourthcoffee Claimed, fourthcoffeeroasters Held");
+            because.ItsTrue($"while its record names both, as it meant to take both ({string.Join(", ", outcome.BrandRecord)})", outcome.BrandRecord.Contains("claim:fourthcoffee") && outcome.BrandRecord.Contains("claim:fourthcoffeeroasters"));
+            because.ItsTrue($"the undo finishes ({outcome.Undone.Failure ?? "finished"}, ledger {outcome.State})", outcome.Undone.Finished && outcome.State == OnboardingUndoState.Undone);
+            because.ItsTrue($"without touching the brand the first undo still holds ({string.Join(", ", outcome.RoastersCalls)})", outcome.RoastersCalls.Count == 0 && outcome.RoastersKeepsFirstUndo);
+            because.ItsTrue($"and nothing is left ({outcome.Brands} brands)", outcome.Brands == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void SayFinishTheUndoFirstWhileItIsUnfinished()
     {
         ObjectDataRepository store = OnboardingStores.Create(nameof(SayFinishTheUndoFirstWhileItIsUnfinished));
@@ -232,6 +281,8 @@ public class InterruptedRunShould : UnitTestMenuContainer
     private sealed record StopOutcome(bool WholeFinished, int Writes, List<string> Lines);
 
     private sealed record SecondUndoOutcome(OnboardingResult StoppedAtOrganization, List<string> Records, string Crashed, OnboardingResult Second, List<string> Calls, OnboardingUndoState? AfterSecond, string BrandUndo, bool BrandKeepsFirstUndo, OnboardingResult Further, NameClaimState ContosoState, NameClaimState BrandState, string? OrganizationName);
+
+    private sealed record BetweenBrandsOutcome(OnboardingResult Stopped, string Reclaimed, List<string> BrandRecord, OnboardingResult Undone, List<string> RoastersCalls, bool RoastersKeepsFirstUndo, OnboardingUndoState? State, int Brands);
 
     private sealed record UnfinishedOutcome(OnboardingUndoState State, string SameKeyPlan, string SameKeyApply, string OtherKeyApply, bool NothingWritten, List<string> UnchangedPlanNotes, List<string> HoldingPlanNotes);
 }

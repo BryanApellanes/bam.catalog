@@ -27,6 +27,7 @@ internal sealed class MemoryNameClaims : INameClaims
     private readonly HashSet<string> _spentTenants = new HashSet<string>(StringComparer.Ordinal);
     private readonly HashSet<string> _refusedAcceptances = new HashSet<string>(StringComparer.Ordinal);
     private string? _crashAfter;
+    private string? _crashBefore;
 
     /// <summary>When true, every call answers as a store that can't be reached.</summary>
     public bool Unreachable { get; set; }
@@ -55,6 +56,10 @@ internal sealed class MemoryNameClaims : INameClaims
     /// running it died before it heard the answer.
     /// </summary>
     public void CrashAfter(string call) => _crashAfter = call;
+
+    /// <summary>The run dies just before the first write starting with <paramref name="call"/> lands, as a process stopped
+    /// between recording what it meant to do and doing it.</summary>
+    public void CrashBefore(string call) => _crashBefore = call;
 
     /// <summary>Puts a claim in place directly, as a test's starting state.</summary>
     public void Put(NameClaim claim)
@@ -402,6 +407,11 @@ internal sealed class MemoryNameClaims : INameClaims
         lock (_lock)
         {
             Calls.Add(call);
+            if (_crashBefore is not null && call.StartsWith(_crashBefore, StringComparison.Ordinal))
+            {
+                _crashBefore = null;
+                throw new InvalidOperationException($"The run died before {call}.");
+            }
             NameClaimResult result = Unreachable ? new NameClaimResult.Refused(NameClaimRefusal.Unreachable, null)
                 : _claims.TryGetValue(call[(call.IndexOf(' ') + 1)..], out NameClaim? row) && row.State == NameClaimState.Retired ? Refuse(NameClaimRefusal.Retired, row)
                 : change();
