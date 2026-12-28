@@ -2,7 +2,11 @@ using Bam.Data.Repositories;
 
 namespace Bam.Catalog.Onboarding;
 
-/// <summary>Keeps the onboarding ledger in a Bam.Data repository: one row per order and step.</summary>
+/// <summary>
+/// Keeps the onboarding ledger in a Bam.Data repository: one row per order and step. A write the store refuses throws,
+/// so a run never carries on as if it were recorded (a <see cref="DaoRepository"/> answers a refused write with null or
+/// false rather than throwing).
+/// </summary>
 public sealed class RepositoryOnboardingLedger : IOnboardingLedger
 {
     private readonly IRepository _repository;
@@ -22,7 +26,10 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
         OnboardingStepData? existing = Rows(record.OrderKey).FirstOrDefault(row => row.Step == record.Step);
         if (existing is null)
         {
-            _repository.Create(new OnboardingStepData { OrderKey = record.OrderKey, Step = record.Step, Status = record.Status.ToString(), CreatedItems = created, Failure = record.Failure, Actor = record.Actor, ContentHash = record.ContentHash });
+            if (_repository.Create(new OnboardingStepData { OrderKey = record.OrderKey, Step = record.Step, Status = record.Status.ToString(), CreatedItems = created, Failure = record.Failure, Actor = record.Actor, ContentHash = record.ContentHash }) is null)
+            {
+                throw Refused($"the {record.Step} step of {record.OrderKey}");
+            }
             return;
         }
         existing.Status = record.Status.ToString();
@@ -30,7 +37,10 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
         existing.Failure = record.Failure;
         existing.Actor = record.Actor;
         existing.ContentHash = record.ContentHash;
-        _repository.Update(existing);
+        if (_repository.Update(existing) is null)
+        {
+            throw Refused($"the {record.Step} step of {record.OrderKey}");
+        }
     }
 
     /// <inheritdoc />
@@ -50,7 +60,7 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
         {
             if (_repository.Create(new OnboardingOrderData { OrderKey = record.OrderKey, ContentHash = record.ContentHash, NormalisedOrder = record.NormalisedOrder, Actor = record.Actor, UndoState = record.UndoState.ToString(), UndoId = record.UndoId }) is null)
             {
-                throw new InvalidOperationException($"The store refused the order {record.OrderKey}: {_repository.LastException?.Message ?? "no reason given"}");
+                throw Refused($"the order {record.OrderKey}");
             }
             return;
         }
@@ -59,8 +69,27 @@ public sealed class RepositoryOnboardingLedger : IOnboardingLedger
         existing.Actor = record.Actor;
         existing.UndoState = record.UndoState.ToString();
         existing.UndoId = record.UndoId;
-        _repository.Update(existing);
+        if (_repository.Update(existing) is null)
+        {
+            throw Refused($"the order {record.OrderKey}");
+        }
     }
+
+    /// <inheritdoc />
+    public void ClearSteps(string orderKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(orderKey);
+        foreach (OnboardingStepData row in Rows(orderKey).ToList())
+        {
+            if (!_repository.Delete(row))
+            {
+                throw Refused($"clearing the {row.Step} step of {orderKey}");
+            }
+        }
+    }
+
+    private InvalidOperationException Refused(string what) =>
+        new InvalidOperationException($"The store refused {what}: {_repository.LastException?.Message ?? "no reason given"}");
 
     /// <inheritdoc />
     public OnboardingOrderRecord? FindOrder(string orderKey)

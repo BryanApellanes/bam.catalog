@@ -177,7 +177,7 @@ public sealed record OnboardingBrand
     public IReadOnlyList<string> Applications { get; init; } = Array.Empty<string>();
 }
 
-/// <summary>A domain the customer owns, for one application: www.geminisunshine.com for site-host.</summary>
+/// <summary>A domain the customer owns, for one application: www.fabrikam.com for site-host.</summary>
 /// <param name="Host">The full host name, lower case.</param>
 /// <param name="Application">The application it reaches.</param>
 public sealed record OnboardingCustomerDomain(string Host, string Application);

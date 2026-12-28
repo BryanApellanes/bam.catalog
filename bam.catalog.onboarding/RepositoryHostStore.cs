@@ -88,6 +88,7 @@ public sealed class RepositoryHostStore : IHostStore, IHostDirectory
 
     private HostData? FindAny(string host) => Rows(Normalize(host)).FirstOrDefault();
 
+    // One equality query on the indexed Host column, not every row: the directory answers on each site request.
     private IEnumerable<HostData> Rows(string host) =>
-        _repository.Query<HostData>((Func<HostData, bool>)(row => row.Host == host));
+        _repository.Query<HostData>(new Dictionary<string, object> { [nameof(HostData.Host)] = host });
 }

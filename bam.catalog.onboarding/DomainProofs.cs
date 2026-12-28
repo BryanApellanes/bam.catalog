@@ -47,7 +47,7 @@ public interface IDomainProofs
     /// <summary>Adds a pending proof; refused when the organization already has one for the host.</summary>
     DomainProofData Add(DomainProofData proof);
 
-    /// <summary>Removes one organization's pending proof for a host.</summary>
+    /// <summary>Removes one organization's pending proof for a host. Throws when the store refuses; false when there was none.</summary>
     bool Remove(string tenantId, string host);
 }
 
@@ -96,7 +96,11 @@ public sealed class RepositoryDomainProofs : IDomainProofs
         bool removed = false;
         foreach (DomainProofData row in Rows(RepositoryHostStore.Normalize(host)).Where(row => row.TenantId == tenantId).ToList())
         {
-            removed |= _repository.Delete(row);
+            if (!_repository.Delete(row))
+            {
+                throw new InvalidOperationException($"The store refused to remove the proof for {row.Host}: {_repository.LastException?.Message ?? "no reason given"}");
+            }
+            removed = true;
         }
         return removed;
     }

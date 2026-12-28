@@ -10,7 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The name-claims seam is internal until bam.protocol#356 ships the real contract. -->
+    <!-- The name claims are bam.protocol's public INameClaims; the steps' constructors stay internal for the tests' doubles. -->
     <InternalsVisibleTo Include="bam.catalog.onboarding.tests" />
   </ItemGroup>
 

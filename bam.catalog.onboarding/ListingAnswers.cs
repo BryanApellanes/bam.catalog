@@ -41,13 +41,13 @@ public interface IListingAnswers
     /// <returns>The answer.</returns>
     OnboardingListing Read(string tenantId);
 
-    /// <summary>Records an answer, replacing the tenant's earlier one.</summary>
+    /// <summary>Records an answer, replacing the tenant's earlier one. Throws when the store refuses it.</summary>
     /// <param name="answer">The answer.</param>
     void Record(ListingAnswerData answer);
 
-    /// <summary>Removes a tenant's answer.</summary>
+    /// <summary>Removes a tenant's answer. Throws when the store refuses.</summary>
     /// <param name="tenantId">The tenant id.</param>
-    /// <returns>Whether one was removed.</returns>
+    /// <returns>Whether one was removed: false when there was none.</returns>
     bool Remove(string tenantId);
 }
 
@@ -97,7 +97,10 @@ public sealed class RepositoryListingAnswers : IListingAnswers
         existing.RecordedUtc = answer.RecordedUtc;
         existing.RecordedBy = answer.RecordedBy;
         existing.Reference = answer.Reference;
-        _repository.Update(existing);
+        if (_repository.Update(existing) is null)
+        {
+            throw new InvalidOperationException($"The store refused the changed listing answer ({answer.Answer}); the stored answer is still {Find(answer.TenantId)?.Answer ?? "missing"}: {_repository.LastException?.Message ?? "no reason given"}");
+        }
     }
 
     /// <inheritdoc />
@@ -106,7 +109,11 @@ public sealed class RepositoryListingAnswers : IListingAnswers
         bool removed = false;
         foreach (ListingAnswerData row in Rows(tenantId).ToList())
         {
-            removed |= _repository.Delete(row);
+            if (!_repository.Delete(row))
+            {
+                throw new InvalidOperationException($"The store refused to remove the listing answer: {_repository.LastException?.Message ?? "no reason given"}");
+            }
+            removed = true;
         }
         return removed;
     }
