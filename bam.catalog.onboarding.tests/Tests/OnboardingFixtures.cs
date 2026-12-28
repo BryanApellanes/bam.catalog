@@ -180,7 +180,7 @@ internal sealed class MemoryTenantOccupancy : ITenantOccupancy
 
     public void Set(string tenantId, TenantOccupancyResult result) => _results[tenantId] = result;
 
-    public Task<TenantOccupancyResult> ReadAsync(string tenantId)
+    public Task<TenantOccupancyResult> ReadAsync(string tenantId, CancellationToken cancellationToken = default)
     {
         Reads++;
         return Task.FromResult(_results.TryGetValue(tenantId, out TenantOccupancyResult? result) ? result : Default);

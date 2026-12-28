@@ -159,12 +159,14 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep, IJourn
         {
             result = new TenantOccupancyResult.Unreadable();
         }
-        return result switch
+        // Only an answer that says the tenant can't hold people lets the undo go ahead; an unreadable one fails closed.
+        if (!result.MayHoldPeople)
         {
-            TenantOccupancyResult.Empty => null,
-            TenantOccupancyResult.HoldsPeople people => $"the organization holds people ({people.Members} members, {people.Admins} admins, {people.Operators} operators, {people.PendingAcceptances} pending acceptances)",
-            _ => "the organization's people couldn't be read, so it may hold people",
-        };
+            return null;
+        }
+        return result is TenantOccupancyResult.HoldsPeople people
+            ? $"the organization holds people ({people.Members} members, {people.Admins} admins, {people.Operators} operators, {people.PendingAcceptances} pending acceptances)"
+            : "the organization's people couldn't be read, so it may hold people";
     }
 
     /// <inheritdoc />

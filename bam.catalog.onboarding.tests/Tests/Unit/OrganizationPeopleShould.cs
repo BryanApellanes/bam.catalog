@@ -111,7 +111,7 @@ public class OrganizationPeopleShould : UnitTestMenuContainer
 
     private sealed class ThrowingOccupancy : ITenantOccupancy
     {
-        public Task<TenantOccupancyResult> ReadAsync(string tenantId) => throw new TimeoutException("the profile store didn't answer");
+        public Task<TenantOccupancyResult> ReadAsync(string tenantId, CancellationToken cancellationToken = default) => throw new TimeoutException("the profile store didn't answer");
     }
 
     private sealed record Untouched(bool RowsKept, bool OrganizationKept, bool NamesClaimed, bool OnlyReads, OnboardingUndoState State);
