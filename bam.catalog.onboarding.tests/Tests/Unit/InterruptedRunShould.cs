@@ -147,7 +147,7 @@ public class InterruptedRunShould : UnitTestMenuContainer
             claims.CrashBefore("Reclaim fourthcoffeeroasters");
             OnboardingResult stopped = run.Apply(corrected, "owner");
             string reclaimed = $"fourthcoffee {claims.Peek("fourthcoffee")!.State}, fourthcoffeeroasters {claims.Peek("fourthcoffeeroasters")!.State}";
-            List<string> brandRecord = new RepositoryOnboardingLedger(store).Find(twoBrands.Key, "brand")?.Created.ToList() ?? new List<string>();
+            List<string> brandRecord = new RepositoryOnboardingLedger(store).Find(twoBrands.Key, "brands")?.Created.ToList() ?? new List<string>();
 
             claims.Calls.Clear();
             OnboardingResult undone = run.Undo(twoBrands.Key, "owner");
@@ -159,7 +159,7 @@ public class InterruptedRunShould : UnitTestMenuContainer
         .TheTest
         .ShouldPass<BetweenBrandsOutcome>((because, outcome) =>
         {
-            because.ItsTrue($"the correction stopped at the brand step ({outcome.Stopped.FailedStep}: {outcome.Stopped.Failure})", outcome.Stopped.FailedStep == "brand");
+            because.ItsTrue($"the correction stopped at the brands step ({outcome.Stopped.FailedStep}: {outcome.Stopped.Failure})", outcome.Stopped.FailedStep == "brands");
             because.ItsTrue($"having taken back only the first brand ({outcome.Reclaimed})", outcome.Reclaimed == "fourthcoffee Claimed, fourthcoffeeroasters Held");
             because.ItsTrue($"while its record names both, as it meant to take both ({string.Join(", ", outcome.BrandRecord)})", outcome.BrandRecord.Contains("claim:fourthcoffee") && outcome.BrandRecord.Contains("claim:fourthcoffeeroasters"));
             because.ItsTrue($"the undo finishes ({outcome.Undone.Failure ?? "finished"}, ledger {outcome.State})", outcome.Undone.Finished && outcome.State == OnboardingUndoState.Undone);
