@@ -48,8 +48,11 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep, IJourn
         _answers = answers ?? throw new ArgumentNullException(nameof(answers));
     }
 
+    /// <summary>The step's name in the ledger.</summary>
+    public const string StepName = "organization";
+
     /// <inheritdoc />
-    public string Name => "organization";
+    public string Name => StepName;
 
     /// <inheritdoc />
     public IReadOnlyList<string> Preview(OnboardingOrder order, bool resuming)
@@ -204,7 +207,7 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep, IJourn
     NameUndoOutcome INameHoldingStep.UnholdNames(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.Unhold(_claims, order, created);
 
     /// <inheritdoc />
-    IReadOnlyList<string> INameHoldingStep.HeldNames(IReadOnlyList<string> created, string undoId) => NameClaimSteps.HeldNames(_claims, created, undoId);
+    HeldNamesResult INameHoldingStep.HeldNames(IReadOnlyList<string> created, string undoId) => NameClaimSteps.HeldNames(_claims, created, undoId);
 
     /// <inheritdoc />
     UndoTenantChoice IUndoTenant.UndoTenant(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.UndoTenant(_claims, order, created);

@@ -36,6 +36,22 @@ internal interface IUndoTenant
     UndoTenantChoice UndoTenant(OnboardingOrder order, IReadOnlyList<string> created);
 }
 
+/// <summary>
+/// A step whose preview depends on which earlier steps of the order applied (bam.catalog#7 review round 3). Kept off
+/// <see cref="IOnboardingStep"/>, whose members the design fixes; the run calls it in place of
+/// <see cref="IOnboardingStep.Preview"/> when a step has it.
+/// </summary>
+internal interface IAppliedStepsPreview
+{
+    /// <summary>Previews as <see cref="IOnboardingStep.Preview"/>, knowing the names of the steps already applied.</summary>
+    IReadOnlyList<string> Preview(OnboardingOrder order, bool resuming, IReadOnlySet<string> applied);
+}
+
+/// <summary>Which of a step's names an undo holds, as the claim store says.</summary>
+/// <param name="Held">The names it shows as held by the undo.</param>
+/// <param name="Unanswered">The names it didn't answer for, even after repeating the read.</param>
+internal sealed record HeldNamesResult(IReadOnlyList<string> Held, IReadOnlyList<string> Unanswered);
+
 /// <summary>How one undo call over a step's names ended.</summary>
 internal enum NameUndoProblem
 {
@@ -86,8 +102,8 @@ internal interface INameHoldingStep
     /// <summary>Gives every name held for this tenant and order back, keeping its marks. Idempotent.</summary>
     NameUndoOutcome UnholdNames(OnboardingOrder order, IReadOnlyList<string> created);
 
-    /// <summary>The names in <paramref name="created"/> the claim store shows as held by <paramref name="undoId"/>.</summary>
-    IReadOnlyList<string> HeldNames(IReadOnlyList<string> created, string undoId);
+    /// <summary>The names in <paramref name="created"/> the claim store shows as held by <paramref name="undoId"/>, and those it didn't answer for.</summary>
+    HeldNamesResult HeldNames(IReadOnlyList<string> created, string undoId);
 }
 
 /// <summary>
@@ -184,7 +200,7 @@ internal static class NameClaimSteps
             {
                 throw new OnboardingRefusedException($"{name} is held for this customer since {Since(claim)}. Apply with --corrects {order.Key} to take it back with a new tenant id.");
             }
-            throw new OnboardingRefusedException($"{name} is held for another customer.");
+            throw new OnboardingRefusedException($"{name} is held for another customer ({claim.OrderKey}).");
         }
         if (claim.State == NameClaimState.Retired)
         {
@@ -290,11 +306,24 @@ internal static class NameClaimSteps
         return EachName(claims, created, claim => IsOrders(claim, tenantId, order), "given back", name => claims.UnholdAsync(name, tenantId, order.Key));
     }
 
-    /// <summary>The names in <paramref name="created"/> the claim store shows as held by <paramref name="undoId"/>; a name it doesn't answer for is left out.</summary>
-    public static IReadOnlyList<string> HeldNames(INameClaims claims, IReadOnlyList<string> created, string undoId) =>
-        OnboardingCreated.Values(created, OnboardingCreated.ClaimPrefix).Distinct(StringComparer.Ordinal)
-            .Where(name => TryRead(claims, name, out NameClaim? claim) && HeldBy(claim, undoId))
-            .ToList();
+    /// <summary>The names in <paramref name="created"/> the claim store shows as held by <paramref name="undoId"/>, and those it didn't answer for.</summary>
+    public static HeldNamesResult HeldNames(INameClaims claims, IReadOnlyList<string> created, string undoId)
+    {
+        List<string> held = new List<string>();
+        List<string> unanswered = new List<string>();
+        foreach (string name in OnboardingCreated.Values(created, OnboardingCreated.ClaimPrefix).Distinct(StringComparer.Ordinal))
+        {
+            if (!TryRead(claims, name, out NameClaim? claim))
+            {
+                unanswered.Add(name);
+            }
+            else if (HeldBy(claim, undoId))
+            {
+                held.Add(name);
+            }
+        }
+        return new HeldNamesResult(held, unanswered);
+    }
 
     /// <summary>
     /// The tenant id an undo of <paramref name="created"/> works under, for its checks, holds, the occupancy read, the

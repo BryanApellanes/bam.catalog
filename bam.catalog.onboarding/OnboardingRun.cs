@@ -93,7 +93,7 @@ public sealed class OnboardingRun
         foreach (IOnboardingStep step in _steps)
         {
             bool applied = !fresh && IsApplied(order, step);
-            planned.Add(new PlannedStep(step.Name, applied, applied ? Array.Empty<string>() : step.Preview(order, !fresh && IsResuming(order, step))));
+            planned.Add(new PlannedStep(step.Name, applied, applied ? Array.Empty<string>() : Preview(step, order, fresh)));
         }
         List<string> notes = new List<string>();
         if (stored?.UndoState == OnboardingUndoState.Holding)
@@ -148,7 +148,7 @@ public sealed class OnboardingRun
             // Every remaining step says yes before any of them writes, so a refusal changes nothing.
             foreach (IOnboardingStep step in remaining)
             {
-                step.Preview(applying, !fresh && IsResuming(order, step));
+                Preview(step, applying, fresh);
             }
 
             if (remaining.Count > 0 && (stored is null || stored.ContentHash != hash || stored.UndoState != OnboardingUndoState.None))
@@ -201,7 +201,9 @@ public sealed class OnboardingRun
     /// each step recorded, last step first; (6) it finishes the undo for every name this undo holds, and no other, so a
     /// corrected order can take them back. A step that stopped before its work was recorded as applied may name things
     /// it never made: each step removes only what is there and its tenant's, and a name the claim store doesn't show as
-    /// this order's is left alone. A rerun repeats from the ledger with the same undo id. If the claim store says removal already
+    /// this order's is left alone. A rerun repeats from the ledger with the same undo id; one that finds the ledger at
+    /// removing begins removal again for every name this undo holds before it removes anything, since apply, or a run
+    /// that stopped part-way through step 4, can leave some names still holding. If the claim store says removal already
     /// began (an earlier run died after step 4's calls but before the ledger heard), the first run's checks passed,
     /// so the undo records "removal started" and carries on removing. A claim store that doesn't answer stops the
     /// run with the outcome unknown, never read as a failure.
@@ -299,7 +301,8 @@ public sealed class OnboardingRun
                         NameUndoOutcome outcome = holding.BeginUndoRemoval(order, record.Created, undoId);
                         if (outcome.Problem == NameUndoProblem.Unknown)
                         {
-                            throw Stopped(orderKey, step.Name, outcome.Detail);
+                            // Some names may have begun removing, and those can't be given back: only undo goes on.
+                            throw StoppedRemoving(orderKey, step.Name, outcome.Detail);
                         }
                         if (outcome.Problem != NameUndoProblem.None)
                         {
@@ -314,6 +317,29 @@ public sealed class OnboardingRun
                 // ...then the ledger records it before the first removal: from here the run never gives names back.
                 stored = stored with { UndoState = OnboardingUndoState.Removing, Actor = actor, UndoId = undoId };
                 _ledger.RecordOrder(stored);
+            }
+            else
+            {
+                // (4, again) The ledger says removing, but not every name may have begun: apply records Removing as soon
+                // as one name refuses to be given back, and an earlier run may have stopped part-way through step 4.
+                // Begin removal for every name this undo holds before anything is removed (bam.catalog#7 review round 3).
+                // The call is idempotent, and a name another undo holds, or none holds, is left alone.
+                foreach (IOnboardingStep step in _steps)
+                {
+                    OnboardingStepRecord? record = _ledger.Find(orderKey, step.Name);
+                    if (record is not null && step is INameHoldingStep holding)
+                    {
+                        NameUndoOutcome outcome = holding.BeginUndoRemoval(order, record.Created, undoId);
+                        if (outcome.Problem == NameUndoProblem.Unknown)
+                        {
+                            throw StoppedRemoving(orderKey, step.Name, outcome.Detail);
+                        }
+                        if (outcome.Problem != NameUndoProblem.None)
+                        {
+                            throw new OnboardingRefusedException($"The undo of {orderKey} can't begin removing: {step.Name}: {outcome.Detail}. Nothing more was removed; check the claims by hand.");
+                        }
+                    }
+                }
             }
 
             // (5) Remove, last step first.
@@ -454,7 +480,9 @@ public sealed class OnboardingRun
             {
                 if (step is INameHoldingStep holding)
                 {
-                    notes.AddRange(holding.HeldNames(record.Created, undoId).Select(name => $"{name}: held for this customer."));
+                    HeldNamesResult held = holding.HeldNames(record.Created, undoId);
+                    notes.AddRange(held.Held.Select(name => $"{name}: held for this customer."));
+                    notes.AddRange(held.Unanswered.Select(name => $"{name}: the name claims didn't answer, so whether it's held for this customer couldn't be confirmed."));
                 }
             }
         }
@@ -507,6 +535,9 @@ public sealed class OnboardingRun
         }
     }
 
+    private static OnboardingRefusedException StoppedRemoving(string orderKey, string step, string? detail) =>
+        new OnboardingRefusedException($"The undo of {orderKey} stopped: {step}: {detail}. Nothing was removed; run undo again to carry on.");
+
     private static OnboardingRefusedException Stopped(string orderKey, string step, string? detail) =>
         new OnboardingRefusedException($"The undo of {orderKey} stopped: {step}: {detail}. Nothing was removed; run undo again to carry on, or apply to give the names back.");
 
@@ -549,6 +580,20 @@ public sealed class OnboardingRun
             throw new OnboardingRefusedException(ChangedOrderRefusal);
         }
         return stored;
+    }
+
+    // A step's preview; one that depends on which earlier steps applied is told their names (none for a fresh order).
+    private IReadOnlyList<string> Preview(IOnboardingStep step, OnboardingOrder order, bool fresh)
+    {
+        bool resuming = !fresh && IsResuming(order, step);
+        if (step is IAppliedStepsPreview aware)
+        {
+            HashSet<string> applied = fresh
+                ? new HashSet<string>(StringComparer.Ordinal)
+                : new HashSet<string>(_steps.Where(other => IsApplied(order, other)).Select(other => other.Name), StringComparer.Ordinal);
+            return aware.Preview(order, resuming, applied);
+        }
+        return step.Preview(order, resuming);
     }
 
     private bool IsApplied(OnboardingOrder order, IOnboardingStep step) =>

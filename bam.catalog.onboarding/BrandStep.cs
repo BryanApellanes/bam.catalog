@@ -134,7 +134,7 @@ public sealed class BrandStep : IOnboardingStep, INameHoldingStep, IJournaledSte
     NameUndoOutcome INameHoldingStep.UnholdNames(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.Unhold(_claims, order, created);
 
     /// <inheritdoc />
-    IReadOnlyList<string> INameHoldingStep.HeldNames(IReadOnlyList<string> created, string undoId) => NameClaimSteps.HeldNames(_claims, created, undoId);
+    HeldNamesResult INameHoldingStep.HeldNames(IReadOnlyList<string> created, string undoId) => NameClaimSteps.HeldNames(_claims, created, undoId);
 
     /// <inheritdoc />
     UndoTenantChoice IUndoTenant.UndoTenant(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.UndoTenant(_claims, order, created);

@@ -32,6 +32,9 @@ internal sealed class MemoryNameClaims : INameClaims
     private string? _landBefore;
     private string? _deferredCall;
     private Func<NameClaimResult>? _deferred;
+    private string? _muteAfter;
+    private string? _muteName;
+    private string? _mutedName;
 
     /// <summary>When true, every call answers as a store that can't be reached.</summary>
     public bool Unreachable { get; set; }
@@ -74,6 +77,16 @@ internal sealed class MemoryNameClaims : INameClaims
 
     /// <summary>The write <see cref="Defer"/> kept lands just before the next call starting with <paramref name="call"/>.</summary>
     public void LandDeferredBefore(string call) => _landBefore = call;
+
+    /// <summary>Every write whose "Method name" is exactly this answers <see cref="NameClaimRefusal.Unreachable"/> without applying, until set to null.</summary>
+    public string? UnansweredWrite { get; set; }
+
+    /// <summary>Once a call starting with <paramref name="call"/> has been made, every read of <paramref name="name"/> answers <see cref="NameClaimRefusal.Unreachable"/>.</summary>
+    public void MuteOwnerAfter(string call, string name)
+    {
+        _muteAfter = call;
+        _muteName = name;
+    }
 
     /// <summary>Puts a claim in place directly, as a test's starting state.</summary>
     public void Put(NameClaim claim)
@@ -146,7 +159,7 @@ internal sealed class MemoryNameClaims : INameClaims
         lock (_lock)
         {
             Calls.Add("Owner " + name);
-            if (Unreachable)
+            if (Unreachable || (_mutedName is not null && name == _mutedName))
             {
                 return Task.FromResult<NameOwnerResult>(new NameOwnerResult.Refused(NameClaimRefusal.Unreachable));
             }
@@ -434,6 +447,10 @@ internal sealed class MemoryNameClaims : INameClaims
                 _landBefore = null;
                 landing();
             }
+            if (UnansweredWrite is not null && call == UnansweredWrite)
+            {
+                return Task.FromResult<NameClaimResult>(new NameClaimResult.Refused(NameClaimRefusal.Unreachable, null));
+            }
             if (_deferNext is not null && call.StartsWith(_deferNext, StringComparison.Ordinal))
             {
                 _deferNext = null;
@@ -444,6 +461,11 @@ internal sealed class MemoryNameClaims : INameClaims
             NameClaimResult result = Unreachable ? new NameClaimResult.Refused(NameClaimRefusal.Unreachable, null)
                 : _claims.TryGetValue(call[(call.IndexOf(' ') + 1)..], out NameClaim? row) && row.State == NameClaimState.Retired ? Refuse(NameClaimRefusal.Retired, row)
                 : change();
+            if (_muteAfter is not null && call.StartsWith(_muteAfter, StringComparison.Ordinal))
+            {
+                _mutedName = _muteName;
+                _muteAfter = null;
+            }
             if (_crashAfter is not null && call.StartsWith(_crashAfter, StringComparison.Ordinal))
             {
                 _crashAfter = null;

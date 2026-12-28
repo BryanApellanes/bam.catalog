@@ -20,6 +20,15 @@ public class InterruptedRunShould : UnitTestMenuContainer
         CustomerDomains = new[] { new OnboardingCustomerDomain("www.contoso.com", "site-host") },
     };
 
+    private static readonly OnboardingOrder TwoBrands = OnboardingStores.Contoso with
+    {
+        Brands = new[]
+        {
+            new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "identity" } },
+            new OnboardingBrand { Handle = "roasters", Name = "Fourth Coffee Roasters", Applications = new[] { "identity" } },
+        },
+    };
+
     private static readonly OnboardingOrder ContosoWithBrand = OnboardingStores.Contoso with { Brands = new[] { new OnboardingBrand { Handle = "fourthcoffee", Name = "Fourth Coffee", Applications = new[] { "identity" } } } };
 
     [UnitTest]
@@ -461,6 +470,140 @@ public class InterruptedRunShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void FinishAnUndoThatStoppedBeginningRemovalWhenApplyRanNext()
+    {
+        When.A<InterruptedRunShould>("applies contoso with fourthcoffee and roasters, stops its undo at each BeginUndoRemoval call (unanswered, then crashed), then runs apply, undo and a corrected order", () => this, _ =>
+        {
+            List<string> lines = new List<string>();
+            foreach (string name in new[] { "fourthcoffee", "roasters", "contoso" })
+            {
+                foreach (bool crashed in new[] { false, true })
+                {
+                    ObjectDataRepository store = OnboardingStores.Create(nameof(FinishAnUndoThatStoppedBeginningRemovalWhenApplyRanNext) + "-" + name + (crashed ? "-crashed" : "-unanswered"));
+                    MemoryOrganizations profiles = new MemoryOrganizations();
+                    MemoryNameClaims claims = new MemoryNameClaims();
+                    OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
+                    run.Apply(TwoBrands, "owner");
+                    if (crashed)
+                    {
+                        claims.CrashBefore("BeginUndoRemoval " + name);
+                    }
+                    else
+                    {
+                        claims.UnansweredWrite = "BeginUndoRemoval " + name;
+                    }
+                    string first = Describe(() => run.Undo(TwoBrands.Key, "owner"));
+                    claims.UnansweredWrite = null;
+                    string apply = Describe(() => run.Apply(TwoBrands, "owner"));
+                    OnboardingUndoState? afterApply = new RepositoryOnboardingLedger(store).FindOrder(TwoBrands.Key)?.UndoState;
+                    string undo = Describe(() => run.Undo(TwoBrands.Key, "owner"));
+                    string left = $"{Rows(store)} rows, organization {(profiles.FindOrganizationByHandle("contoso") is null ? "gone" : "kept")}, contoso {Claim(claims, "contoso")}, fourthcoffee {Claim(claims, "fourthcoffee")}, roasters {Claim(claims, "roasters")}";
+                    string corrected = Describe(() => run.Apply(TwoBrands with { Name = "Contoso Ltd", Corrects = TwoBrands.Key }, "owner"));
+                    lines.Add($"stop at {name} {(crashed ? "crashed" : "unanswered")} ({first}) | apply {apply}, ledger {afterApply} | undo {undo} | {left} | corrected {corrected}");
+                }
+            }
+            return lines;
+        })
+        .TheTest
+        .ShouldPass<List<string>>((because, lines) =>
+        {
+            because.ItsTrue("all six stops were tried", lines.Count == 6);
+            because.ItsTrue("in some, apply found a name that had begun removing and left the ledger at removing", lines.Any(line => line.Contains(", ledger Removing |", StringComparison.Ordinal)));
+            foreach (string line in lines)
+            {
+                because.ItsTrue($"the first undo stopped ({line})", !line.Contains("(finished)", StringComparison.Ordinal));
+                because.ItsTrue($"the undo after apply finishes ({line})", line.Contains("| undo finished |", StringComparison.Ordinal));
+                because.ItsTrue($"leaving nothing, every name held with its undo finished ({line})", line.Contains("| 0 rows, organization gone, contoso none-or-finished, fourthcoffee none-or-finished, roasters none-or-finished |", StringComparison.Ordinal));
+                because.ItsTrue($"and a corrected order is accepted ({line})", line.EndsWith("| corrected finished", StringComparison.Ordinal));
+            }
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void FinishTheReviewersSequenceWithNoCrash()
+    {
+        ObjectDataRepository store = OnboardingStores.Create(nameof(FinishTheReviewersSequenceWithNoCrash));
+
+        When.A<InterruptedRunShould>("applies contoso with fourthcoffee and roasters; undoes while the claim store doesn't answer for contoso's BeginUndoRemoval; applies as the message offered; undoes; then applies a corrected order", () => this, _ =>
+        {
+            MemoryOrganizations profiles = new MemoryOrganizations();
+            MemoryNameClaims claims = new MemoryNameClaims();
+            OnboardingRun run = OnboardingStores.Run(profiles, store, claims);
+            run.Apply(TwoBrands, "owner");
+            claims.UnansweredWrite = "BeginUndoRemoval contoso";
+            string first = OnboardingStores.Catch(() => run.Undo(TwoBrands.Key, "owner"));
+            string brandsBegun = $"fourthcoffee {claims.Peek("fourthcoffee")?.Undo?.Stage}, roasters {claims.Peek("roasters")?.Undo?.Stage}, contoso {claims.Peek("contoso")?.Undo?.Stage}";
+            claims.UnansweredWrite = null;
+            string apply = OnboardingStores.Catch(() => run.Apply(TwoBrands, "owner"));
+            OnboardingUndoState afterApply = new RepositoryOnboardingLedger(store).FindOrder(TwoBrands.Key)!.UndoState;
+            OnboardingResult undone = run.Undo(TwoBrands.Key, "owner");
+            string left = $"{Rows(store)} rows, organization {(profiles.FindOrganizationByHandle("contoso") is null ? "gone" : "kept")}, contoso {Claim(claims, "contoso")}";
+            OnboardingResult corrected = run.Apply(TwoBrands with { Name = "Contoso Ltd", Corrects = TwoBrands.Key }, "owner");
+            return new ReviewerSequenceOutcome(first, brandsBegun, apply, afterApply, undone, left, corrected, profiles.FindOrganizationByHandle("contoso")?.Name);
+        })
+        .TheTest
+        .ShouldPass<ReviewerSequenceOutcome>((because, outcome) =>
+        {
+            because.ItsTrue($"the undo stops, telling only to run undo again ({outcome.First})",
+                outcome.First == "OnboardingRefusedException: The undo of contoso@dev stopped: organization: the name claims didn't answer for contoso, so whether it was marked as removing is unknown. Nothing was removed; run undo again to carry on.");
+            because.ItsTrue($"after the brands began removing ({outcome.BrandsBegun})", outcome.BrandsBegun == "fourthcoffee Removing, roasters Removing, contoso Holding");
+            because.ItsTrue($"apply is refused and the ledger says removing ({outcome.Apply}, {outcome.AfterApply})", outcome.Apply == "OnboardingRefusedException: An undo of contoso@dev is unfinished. Run undo again to finish it." && outcome.AfterApply == OnboardingUndoState.Removing);
+            because.ItsTrue($"the next undo finishes ({outcome.Undone.Failure ?? "finished"}; {outcome.Left})", outcome.Undone.Finished && outcome.Left == "0 rows, organization gone, contoso none-or-finished");
+            because.ItsTrue($"and the corrected order is accepted ({outcome.Corrected.Failure ?? "finished"}, {outcome.OrganizationName})", outcome.Corrected.Finished && outcome.OrganizationName == "Contoso Ltd");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void SayANameCouldntBeConfirmedInTheFinishingNotes()
+    {
+        ObjectDataRepository store = OnboardingStores.Create(nameof(SayANameCouldntBeConfirmedInTheFinishingNotes));
+
+        When.A<InterruptedRunShould>("applies contoso with fourthcoffee, then undoes while the claim store stops answering for contoso after the last FinishUndo", () => this, _ =>
+        {
+            MemoryNameClaims claims = new MemoryNameClaims();
+            OnboardingRun run = OnboardingStores.Run(new MemoryOrganizations(), store, claims);
+            run.Apply(ContosoWithBrand, "owner");
+            claims.MuteOwnerAfter("FinishUndo fourthcoffee", "contoso");
+            return run.Undo(ContosoWithBrand.Key, "owner");
+        })
+        .TheTest
+        .ShouldPass<OnboardingResult>((because, undone) =>
+        {
+            because.ItsTrue($"the undo finished ({undone.Failure ?? "finished"})", undone.Finished);
+            because.ItsTrue($"its notes say contoso couldn't be confirmed ({string.Join(" | ", undone.Notes)})", undone.Notes.Contains("contoso: the name claims didn't answer, so whether it's held for this customer couldn't be confirmed."));
+            because.ItsTrue("and fourthcoffee is held", undone.Notes.Contains("fourthcoffee: held for this customer."));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void NameTheKeyANameIsHeldFor()
+    {
+        ObjectDataRepository store = OnboardingStores.Create(nameof(NameTheKeyANameIsHeldFor));
+
+        When.A<InterruptedRunShould>("applies contso with fourthcoffee and undoes it, then plans fabrikam with the brand fourthcoffee", () => this, _ =>
+        {
+            OnboardingOrder contso = ContosoWithBrand with { OrganizationHandle = "contso", Name = "Contso" };
+            OnboardingRun run = OnboardingStores.Run(new MemoryOrganizations(), store, new MemoryNameClaims());
+            run.Apply(contso, "owner");
+            run.Undo(contso.Key, "owner");
+            return OnboardingStores.Catch(() => run.Plan(ContosoWithBrand with { OrganizationHandle = "fabrikam", Name = "Fabrikam" }));
+        })
+        .TheTest
+        .ShouldPass<string>((because, refused) =>
+        {
+            because.ItsTrue($"the refusal names the key the name is held for ({refused})", refused == "OnboardingRefusedException: fourthcoffee is held for another customer (contso@dev).");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
     // contoso's first claim isn't answered and lands while the second attempt claims under a new tenant id, so the
     // second is refused and the organization step's record names both ids.
     private static LateClaim StartWithALateClaim(string name)
@@ -535,6 +678,8 @@ public class InterruptedRunShould : UnitTestMenuContainer
     private sealed record SecondUndoOutcome(OnboardingResult StoppedAtOrganization, List<string> Records, string Crashed, OnboardingResult Second, List<string> Calls, OnboardingUndoState? AfterSecond, string BrandUndo, bool BrandKeepsFirstUndo, OnboardingResult Further, NameClaimState ContosoState, NameClaimState BrandState, string? OrganizationName);
 
     private sealed record BetweenBrandsOutcome(OnboardingResult Stopped, string Reclaimed, List<string> BrandRecord, OnboardingResult Undone, List<string> RoastersCalls, bool RoastersKeepsFirstUndo, OnboardingUndoState? State, int Brands);
+
+    private sealed record ReviewerSequenceOutcome(string First, string BrandsBegun, string Apply, OnboardingUndoState AfterApply, OnboardingResult Undone, string Left, OnboardingResult Corrected, string? OrganizationName);
 
     private sealed record LateClaim(ObjectDataRepository Store, MemoryOrganizations Profiles, MemoryNameClaims Claims, OnboardingResult First, OnboardingResult Second);
 

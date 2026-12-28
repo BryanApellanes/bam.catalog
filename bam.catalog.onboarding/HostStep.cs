@@ -14,13 +14,14 @@ namespace Bam.Catalog.Onboarding;
 /// It refuses only what the order asks for and the catalog can't give: a brand host on an application that isn't
 /// <c>named-host</c>, an own domain on an <c>application</c> application or under one of our domains, and any own
 /// domain on an unlisted order. The listing answer that counts when anything is written is the stored one (a missing
-/// answer means unlisted), and unlisted wins over the order. A preview with no answer stored yet for the claim's tenant
-/// uses the order's answer, since the organization step records it first: an apply that stopped between the claim and
-/// the answer then resumes (bam.catalog#7 review round 2). Undo removes only the hosts and proofs this step recorded,
+/// answer means unlisted), and unlisted wins over the order. While the organization step hasn't applied, a preview with
+/// no answer stored yet for the claim's tenant uses the order's answer, since that step records it first: an apply that
+/// stopped between the claim and the answer then resumes (bam.catalog#7 review rounds 2 and 3). Once it has applied, a
+/// missing answer reads as unlisted in preview too, so plan and apply agree. Undo removes only the hosts and proofs this step recorded,
 /// and only while they still belong to the tenant the organization's claim holds, and its result's notes list the
 /// customer-domain blocks the release step must remove.
 /// </summary>
-public sealed class HostStep : IOnboardingStep, IJournaledStep, IUndoNotes, IUndoTenant
+public sealed class HostStep : IOnboardingStep, IJournaledStep, IUndoNotes, IUndoTenant, IAppliedStepsPreview
 {
     /// <summary>The prefix of a host this step added.</summary>
     public const string CreatedPrefix = "host:";
@@ -84,15 +85,21 @@ public sealed class HostStep : IOnboardingStep, IJournaledStep, IUndoNotes, IUnd
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<string> Preview(OnboardingOrder order, bool resuming)
+    public IReadOnlyList<string> Preview(OnboardingOrder order, bool resuming) => Preview(order, resuming, new HashSet<string>(StringComparer.Ordinal));
+
+    /// <inheritdoc />
+    IReadOnlyList<string> IAppliedStepsPreview.Preview(OnboardingOrder order, bool resuming, IReadOnlySet<string> applied) => Preview(order, resuming, applied);
+
+    private IReadOnlyList<string> Preview(OnboardingOrder order, bool resuming, IReadOnlySet<string> applied)
     {
         ArgumentNullException.ThrowIfNull(order);
+        bool answerPending = !applied.Contains(OrganizationStep.StepName);
         NameClaim? claim = NameClaimSteps.OwnedByOrder(_claims, order.OrganizationHandle, order, out bool answered);
         if (!answered)
         {
             throw new OnboardingRefusedException($"The name claims couldn't say who owns {order.OrganizationHandle}; nothing was written. Try again.");
         }
-        HostPlan plan = Plan(order, claim is null ? order.Listing == OnboardingListing.Listed : PreviewListed(order, claim.TenantId));
+        HostPlan plan = Plan(order, claim is null ? order.Listing == OnboardingListing.Listed : answerPending ? PreviewListed(order, claim.TenantId) : Listed(order, claim.TenantId));
         List<string> lines = new List<string>(plan.Lines);
         foreach (PlannedHost host in plan.Hosts)
         {
@@ -251,8 +258,8 @@ public sealed class HostStep : IOnboardingStep, IJournaledStep, IUndoNotes, IUnd
     private bool Listed(OnboardingOrder order, string tenantId) =>
         order.Listing == OnboardingListing.Listed && _answers.Read(tenantId) == OnboardingListing.Listed;
 
-    // What preview reads: the stored answer once there is one; before that, the order's, which the organization step
-    // records before this step writes anything.
+    // What preview reads while the organization step hasn't applied: the stored answer once there is one; before that,
+    // the order's, which the organization step records before this step writes anything.
     private bool PreviewListed(OnboardingOrder order, string tenantId) =>
         _answers.Find(tenantId) is null ? order.Listing == OnboardingListing.Listed : Listed(order, tenantId);
 
