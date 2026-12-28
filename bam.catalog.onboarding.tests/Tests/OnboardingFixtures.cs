@@ -178,11 +178,15 @@ internal sealed class MemoryTenantOccupancy : ITenantOccupancy
 
     public int Reads { get; private set; }
 
+    /// <summary>Every tenant id read, in order.</summary>
+    public List<string> ReadIds { get; } = new List<string>();
+
     public void Set(string tenantId, TenantOccupancyResult result) => _results[tenantId] = result;
 
     public Task<TenantOccupancyResult> ReadAsync(string tenantId, CancellationToken cancellationToken = default)
     {
         Reads++;
+        ReadIds.Add(tenantId);
         // As the contract says: a malformed id can't be read, and a well-formed one nobody set reads as Default (Empty).
         if (!TenantIds.IsValid(tenantId))
         {

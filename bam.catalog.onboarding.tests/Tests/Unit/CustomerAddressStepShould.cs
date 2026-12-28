@@ -195,29 +195,39 @@ public class CustomerAddressStepShould : UnitTestMenuContainer
     }
 
     [UnitTest]
-    public void ReadAMissingStoredAnswerAsUnlisted()
+    public void PreviewFromTheOrderUntilAnAnswerIsStoredButApplyFromTheStoredOne()
     {
-        ObjectDataRepository store = OnboardingStores.Create(nameof(ReadAMissingStoredAnswerAsUnlisted));
+        ObjectDataRepository store = OnboardingStores.Create(nameof(PreviewFromTheOrderUntilAnAnswerIsStoredButApplyFromTheStoredOne));
 
-        When.A<CustomerAddressStepShould>("previews listed contoso's hosts when its claim exists but no answer was stored, then with one", () => this, _ =>
+        When.A<CustomerAddressStepShould>("previews and applies listed contoso's hosts when its claim exists but no answer was stored, then previews with one", () => this, _ =>
         {
             MemoryNameClaims claims = new MemoryNameClaims();
             claims.Put(new NameClaim("contoso", NameKind.Organization, "t-contoso", Contoso.Key, NameClaimState.Claimed, Array.Empty<NameMarkEntry>(), null, DateTime.UtcNow));
             RepositoryListingAnswers answers = new RepositoryListingAnswers(store);
             HostStep step = new HostStep(new FixedCatalogSource(), new RepositoryHostStore(store, answers), new HostNames(), claims, answers, new RepositoryDomainProofs(store));
-            List<string> missing = step.Preview(Contoso, false).ToList();
-            string missingDomain = OnboardingStores.Catch(() => step.Preview(Contoso with { CustomerDomains = new[] { new OnboardingCustomerDomain("contoso.com", "identity") } }, false));
+            OnboardingOrder withDomain = Contoso with { CustomerDomains = new[] { new OnboardingCustomerDomain("contoso.com", "identity") } };
+            // An apply that stopped between the claim and the answer: the organization step records the answer before
+            // this step writes anything, so preview reads the order's.
+            List<string> missingPreview = step.Preview(Contoso, false).ToList();
+            string missingDomainPreview = OnboardingStores.Catch(() => step.Preview(withDomain, false));
+            // Apply reads only the stored answer: a missing one means unlisted.
+            step.Apply(Contoso, false);
+            int hostsAfterApply = store.RetrieveAll<HostData>().Count();
+            string missingDomainApply = OnboardingStores.Catch(() => step.Apply(withDomain, false));
+            int proofsAfterApply = store.RetrieveAll<DomainProofData>().Count();
             answers.Record(new ListingAnswerData { TenantId = "t-contoso", Answer = nameof(OnboardingListing.Listed), RecordedBy = "owner", RecordedUtc = DateTime.UtcNow, Reference = "email" });
             List<string> stored = step.Preview(Contoso, false).ToList();
             List<string> unlistedOrder = step.Preview(Contoso with { Listing = OnboardingListing.Unlisted }, false).ToList();
-            return new MissingAnswerOutcome(answers.Read("t-contoso"), answers.Read("t-nobody"), missing, missingDomain, stored, unlistedOrder);
+            return new MissingAnswerOutcome(answers.Read("t-contoso"), answers.Read("t-nobody"), missingPreview, missingDomainPreview, hostsAfterApply, missingDomainApply, proofsAfterApply, stored, unlistedOrder);
         })
         .TheTest
         .ShouldPass<MissingAnswerOutcome>((because, outcome) =>
         {
             because.ItsTrue($"a missing answer reads as unlisted, a stored one as itself ({outcome.Missing}, {outcome.Stored})", outcome.Missing == OnboardingListing.Unlisted && outcome.Stored == OnboardingListing.Listed);
-            because.ItsTrue($"so a listed order with no stored answer gets no named host ({string.Join(" | ", outcome.MissingPlan)})", outcome.MissingPlan.SequenceEqual(new[] { "No host carries the name contoso or its brands: the customer is unlisted." }));
-            because.ItsTrue($"and its own domain is refused ({outcome.MissingDomain})", outcome.MissingDomain.StartsWith("OnboardingRefusedException: contoso.com carries the customer's name", StringComparison.Ordinal));
+            because.ItsTrue($"with no answer stored, preview uses the order's, so the host is planned ({string.Join(" | ", outcome.MissingPreview)})", outcome.MissingPreview.SequenceEqual(new[] { "Add contoso.dev.whoiam.is for identity." }));
+            because.ItsTrue($"and its own domain previews ({outcome.MissingDomainPreview})", outcome.MissingDomainPreview == "no exception");
+            because.ItsTrue($"but apply reads the missing answer as unlisted: no named host ({outcome.HostsAfterApply})", outcome.HostsAfterApply == 0);
+            because.ItsTrue($"and its own domain is refused ({outcome.MissingDomainApply}), with no proof issued ({outcome.ProofsAfterApply})", outcome.MissingDomainApply.StartsWith("OnboardingRefusedException: contoso.com carries the customer's name", StringComparison.Ordinal) && outcome.ProofsAfterApply == 0);
             because.ItsTrue($"with the answer stored, the host is planned ({string.Join(" | ", outcome.StoredPlan)})", outcome.StoredPlan.SequenceEqual(new[] { "Add contoso.dev.whoiam.is for identity." }));
             because.ItsTrue($"and unlisted wins when the order and the stored answer disagree ({string.Join(" | ", outcome.UnlistedOrderPlan)})", outcome.UnlistedOrderPlan.SequenceEqual(new[] { "No host carries the name contoso or its brands: the customer is unlisted." }));
         })
@@ -237,5 +247,5 @@ public class CustomerAddressStepShould : UnitTestMenuContainer
 
     private sealed record OwnDomainOutcome(string Platform, string Ours, string Bad, string Named);
 
-    private sealed record MissingAnswerOutcome(OnboardingListing Stored, OnboardingListing Missing, List<string> MissingPlan, string MissingDomain, List<string> StoredPlan, List<string> UnlistedOrderPlan);
+    private sealed record MissingAnswerOutcome(OnboardingListing Stored, OnboardingListing Missing, List<string> MissingPreview, string MissingDomainPreview, int HostsAfterApply, string MissingDomainApply, int ProofsAfterApply, List<string> StoredPlan, List<string> UnlistedOrderPlan);
 }

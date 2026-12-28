@@ -28,6 +28,10 @@ internal sealed class MemoryNameClaims : INameClaims
     private readonly HashSet<string> _refusedAcceptances = new HashSet<string>(StringComparer.Ordinal);
     private string? _crashAfter;
     private string? _crashBefore;
+    private string? _deferNext;
+    private string? _landBefore;
+    private string? _deferredCall;
+    private Func<NameClaimResult>? _deferred;
 
     /// <summary>When true, every call answers as a store that can't be reached.</summary>
     public bool Unreachable { get; set; }
@@ -60,6 +64,16 @@ internal sealed class MemoryNameClaims : INameClaims
     /// <summary>The run dies just before the first write starting with <paramref name="call"/> lands, as a process stopped
     /// between recording what it meant to do and doing it.</summary>
     public void CrashBefore(string call) => _crashBefore = call;
+
+    /// <summary>
+    /// The next write starting with <paramref name="call"/> answers <see cref="NameClaimRefusal.Unreachable"/> without
+    /// applying, as a reply that was lost; the write itself is kept and lands later (<see cref="LandDeferredBefore"/>),
+    /// as the contract allows ("it may have landed").
+    /// </summary>
+    public void Defer(string call) => _deferNext = call;
+
+    /// <summary>The write <see cref="Defer"/> kept lands just before the next call starting with <paramref name="call"/>.</summary>
+    public void LandDeferredBefore(string call) => _landBefore = call;
 
     /// <summary>Puts a claim in place directly, as a test's starting state.</summary>
     public void Put(NameClaim claim)
@@ -411,6 +425,21 @@ internal sealed class MemoryNameClaims : INameClaims
             {
                 _crashBefore = null;
                 throw new InvalidOperationException($"The run died before {call}.");
+            }
+            if (_deferred is not null && _landBefore is not null && call.StartsWith(_landBefore, StringComparison.Ordinal))
+            {
+                Func<NameClaimResult> landing = _deferred;
+                Calls.Add("Landed " + _deferredCall);
+                _deferred = null;
+                _landBefore = null;
+                landing();
+            }
+            if (_deferNext is not null && call.StartsWith(_deferNext, StringComparison.Ordinal))
+            {
+                _deferNext = null;
+                _deferred = change;
+                _deferredCall = call;
+                return Task.FromResult<NameClaimResult>(new NameClaimResult.Refused(NameClaimRefusal.Unreachable, null));
             }
             NameClaimResult result = Unreachable ? new NameClaimResult.Refused(NameClaimRefusal.Unreachable, null)
                 : _claims.TryGetValue(call[(call.IndexOf(' ') + 1)..], out NameClaim? row) && row.State == NameClaimState.Retired ? Refuse(NameClaimRefusal.Retired, row)

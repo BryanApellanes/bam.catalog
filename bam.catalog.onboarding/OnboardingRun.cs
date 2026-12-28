@@ -220,6 +220,7 @@ public sealed class OnboardingRun
             OnboardingOrder order = OnboardingOrder.FromNormalised(stored.NormalisedOrder);
             List<(IOnboardingStep Step, OnboardingStepRecord Record)> active = Active(orderKey);
             List<string> notes = new List<string>();
+            List<string> asked = new List<string>();
             string undoId = stored.UndoState is OnboardingUndoState.Holding or OnboardingUndoState.Removing && !string.IsNullOrEmpty(stored.UndoId)
                 ? stored.UndoId!
                 : Guid.NewGuid().ToString("N");
@@ -231,6 +232,7 @@ public sealed class OnboardingRun
                 // (1) First check, before anything is held: most refusals hold nothing.
                 Checked first = Check(order, active);
                 notes.AddRange(first.Notes);
+                asked.AddRange(first.Notes);
                 if (first.Refusals.Count > 0)
                 {
                     if (stored.UndoState != OnboardingUndoState.Holding)
@@ -248,7 +250,7 @@ public sealed class OnboardingRun
                     {
                         _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.Undone, Actor = actor, UndoId = null });
                     }
-                    return new OnboardingResult(Array.Empty<string>(), _steps.Select(step => step.Name).ToList(), null, null) { Notes = notes };
+                    return new OnboardingResult(Array.Empty<string>(), _steps.Select(step => step.Name).ToList(), null, null) { Notes = FinishNotes(asked, orderKey, order, stored.UndoId) };
                 }
 
                 if (!removalStarted)
@@ -356,7 +358,7 @@ public sealed class OnboardingRun
                 }
             }
             _ledger.RecordOrder(stored with { UndoState = OnboardingUndoState.Undone, Actor = actor });
-            return new OnboardingResult(done, skipped, null, null) { Notes = notes };
+            return new OnboardingResult(done, skipped, null, null) { Notes = FinishNotes(asked, orderKey, order, undoId) };
         }
     }
 
@@ -389,7 +391,7 @@ public sealed class OnboardingRun
                 refusals.Add($"{step.Name}: {refusal}");
             }
         }
-        LiveCheckSubject subject = new LiveCheckSubject(order.Key, order.OrganizationHandle, active.Select(item => OnboardingCreated.Tenant(item.Record.Created)).FirstOrDefault(tenant => tenant is not null));
+        LiveCheckSubject subject = new LiveCheckSubject(order.Key, order.OrganizationHandle, active.Select(item => item.Step is IUndoTenant tenant ? tenant.UndoTenant(order, item.Record.Created).TenantId : OnboardingCreated.Tenant(item.Record.Created)).FirstOrDefault(tenant => tenant is not null));
         HashSet<string> notConnected = new HashSet<string>(_liveSources.NotAtThisLevel ?? Array.Empty<string>(), StringComparer.Ordinal);
         List<string> sources = (_liveSources.AtThisLevel ?? Array.Empty<string>()).Concat(_liveSources.NotAtThisLevel ?? Array.Empty<string>()).Concat(_liveChecks.Select(check => check.Source)).Distinct(StringComparer.Ordinal).ToList();
         foreach (string source in sources)
@@ -433,6 +435,37 @@ public sealed class OnboardingRun
             }
         }
         return new Checked(refusals, notes);
+    }
+
+    // The notes of an undo that finished, built from every step's record each time it finishes, those an earlier run
+    // undid included, so a rerun says them too: the sources asked, every name this undo holds, and what each step
+    // leaves for someone else, such as the customer-domain blocks the release step removes (bam.catalog#7 review round 2).
+    private List<string> FinishNotes(IReadOnlyList<string> asked, string orderKey, OnboardingOrder order, string? undoId)
+    {
+        List<string> notes = new List<string>(asked);
+        List<(IOnboardingStep Step, OnboardingStepRecord Record)> recorded = _steps
+            .Select(step => (Step: step, Record: _ledger.Find(orderKey, step.Name)))
+            .Where(item => item.Record is not null)
+            .Select(item => (item.Step, item.Record!))
+            .ToList();
+        if (!string.IsNullOrEmpty(undoId))
+        {
+            foreach ((IOnboardingStep step, OnboardingStepRecord record) in recorded)
+            {
+                if (step is INameHoldingStep holding)
+                {
+                    notes.AddRange(holding.HeldNames(record.Created, undoId).Select(name => $"{name}: held for this customer."));
+                }
+            }
+        }
+        foreach ((IOnboardingStep step, OnboardingStepRecord record) in recorded)
+        {
+            if (step is IUndoNotes undoNotes)
+            {
+                notes.AddRange(undoNotes.UndoNotes(order, record.Created));
+            }
+        }
+        return notes.Distinct(StringComparer.Ordinal).ToList();
     }
 
     private sealed record GiveBack(NameUndoProblem Problem, string? Detail, IReadOnlyList<string> Notes);

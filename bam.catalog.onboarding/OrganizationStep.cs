@@ -16,7 +16,7 @@ namespace Bam.Catalog.Onboarding;
 /// Undo removes only what this step recorded; its names are held by the run first and stay held. Undo is refused,
 /// before anything is removed, while the organization holds people or its people can't be read.
 /// </summary>
-public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep, IJournaledStep
+public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep, IJournaledStep, IUndoTenant
 {
     /// <summary>The prefix of the organization this step registered.</summary>
     public const string CreatedPrefix = "organization:";
@@ -135,7 +135,8 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep, IJourn
         {
             reasons.Add(claims);
         }
-        string? tenantId = OnboardingCreated.Tenant(created);
+        // The occupancy read uses the tenant id the claim holds, not merely the last one recorded.
+        string? tenantId = NameClaimSteps.UndoTenant(_claims, order, created).TenantId;
         if (tenantId is not null)
         {
             string? people = People(tenantId);
@@ -201,6 +202,12 @@ public sealed class OrganizationStep : IOnboardingStep, INameHoldingStep, IJourn
 
     /// <inheritdoc />
     NameUndoOutcome INameHoldingStep.UnholdNames(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.Unhold(_claims, order, created);
+
+    /// <inheritdoc />
+    IReadOnlyList<string> INameHoldingStep.HeldNames(IReadOnlyList<string> created, string undoId) => NameClaimSteps.HeldNames(_claims, created, undoId);
+
+    /// <inheritdoc />
+    UndoTenantChoice IUndoTenant.UndoTenant(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.UndoTenant(_claims, order, created);
 
     private ClaimPlan Plan(OnboardingOrder order, bool resuming)
     {

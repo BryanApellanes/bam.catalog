@@ -10,7 +10,7 @@ namespace Bam.Catalog.Onboarding;
 /// names held for the order it corrects, even under a corrected organization handle. Undo removes only the brands this
 /// step saved; its names are held by the run first and stay held.
 /// </summary>
-public sealed class BrandStep : IOnboardingStep, INameHoldingStep, IJournaledStep
+public sealed class BrandStep : IOnboardingStep, INameHoldingStep, IJournaledStep, IUndoTenant
 {
     /// <summary>The prefix of a brand this step saved.</summary>
     public const string CreatedPrefix = "brand:";
@@ -58,7 +58,11 @@ public sealed class BrandStep : IOnboardingStep, INameHoldingStep, IJournaledSte
     {
         List<(OnboardingBrand Brand, ClaimPlan Plan)> plans = Plans(order);
         List<string> created = new List<string>();
-        NameClaim? organization = NameClaimSteps.OwnedByOrder(_claims, order.OrganizationHandle, order);
+        NameClaim? organization = NameClaimSteps.OwnedByOrder(_claims, order.OrganizationHandle, order, out bool answered);
+        if (!answered)
+        {
+            throw new OnboardingStepException($"The name claims didn't answer for {order.OrganizationHandle}, so whether this order holds its claim is unknown. Run apply again.", created);
+        }
         if (organization is null)
         {
             throw new OnboardingStepException($"This order holds no claim on {order.OrganizationHandle}; the organization step must run first.", created);
@@ -100,7 +104,12 @@ public sealed class BrandStep : IOnboardingStep, INameHoldingStep, IJournaledSte
     /// <inheritdoc />
     public void Undo(OnboardingOrder order, IReadOnlyList<string> created)
     {
-        string? tenantId = OnboardingCreated.Tenant(created);
+        UndoTenantChoice tenant = NameClaimSteps.UndoTenant(_claims, order, created);
+        if (tenant.Refusal is not null)
+        {
+            throw new InvalidOperationException($"The brands can't be removed: {tenant.Refusal}.");
+        }
+        string? tenantId = tenant.TenantId;
         foreach (string handle in OnboardingCreated.Values(created, CreatedPrefix))
         {
             foreach (BrandData row in Rows(handle).Where(row => row.TenantId == tenantId).ToList())
@@ -123,6 +132,12 @@ public sealed class BrandStep : IOnboardingStep, INameHoldingStep, IJournaledSte
 
     /// <inheritdoc />
     NameUndoOutcome INameHoldingStep.UnholdNames(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.Unhold(_claims, order, created);
+
+    /// <inheritdoc />
+    IReadOnlyList<string> INameHoldingStep.HeldNames(IReadOnlyList<string> created, string undoId) => NameClaimSteps.HeldNames(_claims, created, undoId);
+
+    /// <inheritdoc />
+    UndoTenantChoice IUndoTenant.UndoTenant(OnboardingOrder order, IReadOnlyList<string> created) => NameClaimSteps.UndoTenant(_claims, order, created);
 
     private void Save(BrandData brand, List<string> created, IOnboardingJournal journal)
     {
