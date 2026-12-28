@@ -39,6 +39,10 @@ public sealed class CatalogRules
             {
                 findings.Add(new CatalogFinding(CatalogFindingKind.Reserved, subject, $"'{application.Handle}' is already a domain's page."));
             }
+            if (application.CustomerAddresses is not null && !CustomerAddressKinds.All.Contains(application.CustomerAddresses, StringComparer.Ordinal))
+            {
+                findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"Its customerAddresses '{application.CustomerAddresses}' is not one of {string.Join(", ", CustomerAddressKinds.All)}."));
+            }
         }
 
         foreach (ProductEntry product in products)
@@ -89,9 +93,35 @@ public sealed class CatalogRules
         }
 
         HashSet<string> domainNames = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, string> customerHostDomains = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (DomainEntry domain in domains)
         {
             string subject = $"domain {domain.Name}";
+            if (domain.CustomerHosts)
+            {
+                if (string.IsNullOrWhiteSpace(domain.Application))
+                {
+                    findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, "It takes customer hosts but names no application."));
+                }
+                else if (customerHostDomains.TryGetValue(domain.Application, out string? other))
+                {
+                    findings.Add(new CatalogFinding(CatalogFindingKind.Duplicate, subject, $"It takes customer hosts for {domain.Application}, and so does {other}; only one domain may."));
+                }
+                else
+                {
+                    customerHostDomains[domain.Application] = domain.Name;
+                }
+                if (!string.IsNullOrWhiteSpace(domain.Application)
+                    && applications.FirstOrDefault(entry => entry.Handle == domain.Application) is ApplicationEntry served
+                    && CustomerAddressKinds.Of(served) != CustomerAddressKinds.NamedHost)
+                {
+                    findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"It takes customer hosts, but {served.Handle}'s customerAddresses is {CustomerAddressKinds.Of(served)}, not {CustomerAddressKinds.NamedHost}."));
+                }
+                if (domain.Status != DomainStatuses.Live)
+                {
+                    findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"It takes customer hosts but is {domain.Status}, not live."));
+                }
+            }
             if (!HostNames.IsDomain(domain.Name))
             {
                 findings.Add(new CatalogFinding(CatalogFindingKind.Invalid, subject, $"'{domain.Name}' is not a lower-case domain name."));
@@ -147,7 +177,34 @@ public sealed class CatalogRules
             }
         }
 
+        foreach (ApplicationEntry application in applications.Where(entry => CustomerAddressKinds.Of(entry) == CustomerAddressKinds.NamedHost))
+        {
+            if (!customerHostDomains.ContainsKey(application.Handle ?? string.Empty))
+            {
+                findings.Add(new CatalogFinding(CatalogFindingKind.Missing, Subject("application", application.Handle), $"Its customers get named hosts, but no domain takes customer hosts for it; mark exactly one live domain of {application.Handle} customerHosts."));
+            }
+        }
+
         return findings;
+    }
+
+    /// <summary>
+    /// Lists what a sound catalog leaves to a default, so a forgotten value doesn't pass unnoticed. These never refuse
+    /// the catalog: <see cref="Check"/> and <see cref="FileCatalogSource"/> ignore them. Today that's an application with
+    /// no <c>customerAddresses</c>, which reads as <see cref="CustomerAddressKinds.ProductHost"/> (bamtk#518).
+    /// </summary>
+    /// <param name="document">The catalog.</param>
+    /// <returns>One <see cref="CatalogFindingKind.Defaulted"/> finding per defaulted value, in the order the entries appear.</returns>
+    public List<CatalogFinding> Warnings(CatalogDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        List<CatalogFinding> warnings = new List<CatalogFinding>();
+        foreach (ApplicationEntry application in NonNull(document.Applications).Where(entry => entry.CustomerAddresses is null))
+        {
+            warnings.Add(new CatalogFinding(CatalogFindingKind.Defaulted, Subject("application", application.Handle), $"It has no customerAddresses, so it's read as {CustomerAddressKinds.ProductHost}: its customers get no host of their own. Set it to say which."));
+        }
+
+        return warnings;
     }
 
     /// <summary>
